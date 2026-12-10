@@ -1,0 +1,8 @@
+*.o
+*.html1
+
+.gdbinit
+PSD.doc/make.ps
+PSD.doc/make.ps.gz
+PSD.doc/make.txt
+make
