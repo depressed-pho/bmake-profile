@@ -1,7 +1,9 @@
 *.o
 *.html1
+*.d
+.depend
+.gdbinit
 
-make/.gdbinit
 make/PSD.doc/make.ps
 make/PSD.doc/make.ps.gz
 make/PSD.doc/make.txt
