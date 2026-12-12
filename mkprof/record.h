@@ -30,11 +30,20 @@
 
 #include <stdio.h>
 
+typedef enum {
+	RT_BEGIN_FILE = 0x01,
+	RT_END_FILE,
+	RT_BEGIN_INCLUDE,
+	RT_END_INCLUDE,
+	RT_VAR_ASSIGNMENT,
+} record_type;
+
 typedef struct record record;
 typedef struct record_reader record_reader;
 
-record_reader *record_reader_new(const char *path);
-record *record_reader_next(record_reader *rr);
-void record_reader_free(record_reader *rr);
+record_reader *record_reader__new(const char *path);
+record *record_reader__next(record_reader *rr);
+void record_reader__free(record_reader *rr);
 
-void record_free(record *r);
+record_type record__get_type(const record *r);
+void record__free(record *r);

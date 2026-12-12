@@ -35,7 +35,7 @@
 #include "options.h"
 
 static void
-options_usage(void)
+options__usage(void)
 {
 	printf("Usage: %s [OPTIONS...] [FILE]\n", get_progname());
 	printf("\n");
@@ -45,7 +45,7 @@ options_usage(void)
 }
 
 options *
-options_new(int argc, char *argv[])
+options__new(int argc, char *argv[])
 {
 	set_progname(argv[0]);
 	options *opts = calloc(1, sizeof(options));
@@ -54,13 +54,13 @@ options_new(int argc, char *argv[])
 	while ((ch = getopt(argc, argv, "ho:")) != -1) {
 		switch (ch) {
 		case 'h':
-			options_usage();
+			options__usage();
 			exit(0);
 		case 'o':
 			opts->out_file = strdup(optarg);
 			break;
 		default:
-			options_usage();
+			options__usage();
 			exit(1);
 		}
 	}
@@ -75,7 +75,7 @@ options_new(int argc, char *argv[])
 		opts->in_file = strdup(argv[0]);
 		break;
 	default:
-		options_usage();
+		options__usage();
 		exit(1);
 	}
 
@@ -83,7 +83,7 @@ options_new(int argc, char *argv[])
 }
 
 void
-options_free(options *opts)
+options__free(options *opts)
 {
 	free(opts->in_file);
 	free(opts->out_file);

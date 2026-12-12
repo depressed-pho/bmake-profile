@@ -33,5 +33,5 @@ typedef struct options {
 	char *out_file;
 } options;
 
-options *options_new(int argc, char *argv[]) __attribute__((__warn_unused_result__));
-void options_free(options *opts);
+options *options__new(int argc, char *argv[]) __attribute__((__warn_unused_result__));
+void options__free(options *opts);

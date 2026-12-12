@@ -36,3 +36,6 @@ void die(int status, const char *fmt, ...);
 
 __attribute__((__noreturn__, __format__(__printf__, 2, 3)))
 void die_errno(int status, const char *fmt, ...);
+
+__attribute__((__noreturn__, __format__(__printf__, 1, 2)))
+void panic(const char *fmt, ...);

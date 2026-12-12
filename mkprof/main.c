@@ -34,10 +34,18 @@
 int
 main(int argc, char *argv[])
 {
-	options *opts = options_new(argc, argv);
-	record_reader *rr = record_reader_new(opts->in_file);
+	options *opts = options__new(argc, argv);
+	record_reader *rr = record_reader__new(opts->in_file);
 
-	record_reader_free(rr);
-	options_free(opts);
+	size_t n = 0;
+	record* r;
+	while ((r = record_reader__next(rr)) != NULL) {
+		n++;
+		record__free(r);
+	}
+	printf("Read %d records\n", (int)n);
+
+	record_reader__free(rr);
+	options__free(opts);
 	return 0;
 }

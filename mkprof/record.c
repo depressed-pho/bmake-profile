@@ -35,7 +35,28 @@
 #include "record.h"
 #include "str.h"
 
+typedef struct {
+	uint8_t version;
+} file_header;
+
 struct record {
+	record_type type;
+	uint_fast64_t process;
+	uint_fast64_t time;
+	union {
+		struct {
+			char *path;
+		} begin_file;
+		struct {
+			size_t line_no;
+			char *path;
+		} begin_include;
+		struct {
+			size_t line_no;
+			char *var_name;
+			uint_fast64_t duration;
+		} var_assignment;
+	} data;
 };
 
 struct record_reader {
@@ -43,15 +64,13 @@ struct record_reader {
 	FILE *in;
 };
 
-struct file_header {
-	uint8_t version;
-};
-typedef struct file_header file_header;
-
-static file_header record_reader_read_header(record_reader *in);
+static file_header record_reader__read_header(record_reader *rr);
+static uint8_t record_reader__read_uint8(record_reader *rr);
+static uint_fast64_t record_reader__read_varuint(record_reader *rr);
+static char *record_reader__read_string(record_reader *rr);
 
 record_reader *
-record_reader_new(const char *path)
+record_reader__new(const char *path)
 {
 	FILE *in;
 	if (str_eq(path, "-")) {
@@ -70,7 +89,7 @@ record_reader_new(const char *path)
 	rr->in_path = strdup(path);
 	rr->in = in;
 
-	const file_header hd = record_reader_read_header(rr);
+	const file_header hd = record_reader__read_header(rr);
 	switch (hd.version) {
 	case 1:
 		break;
@@ -80,8 +99,70 @@ record_reader_new(const char *path)
 	return rr;
 }
 
+record *
+record_reader__next(record_reader *rr)
+{
+	const int type = getc(rr->in);
+	if (type == EOF) {
+		if (feof(rr->in))
+			return NULL;
+		else
+			die_errno(1, "Cannot read file `%s'", rr->in_path);
+	}
+
+	record *r = malloc(sizeof(record));
+	r->type = (uint8_t)type;
+	r->process = record_reader__read_varuint(rr);
+	r->time = record_reader__read_varuint(rr);
+	switch (r->type) {
+	case RT_BEGIN_FILE:
+		r->data.begin_file.path = record_reader__read_string(rr);
+		break;
+	case RT_END_FILE:
+		break;
+	case RT_BEGIN_INCLUDE:
+		r->data.begin_include.line_no = record_reader__read_varuint(rr);
+		r->data.begin_include.path = record_reader__read_string(rr);
+		break;
+	case RT_END_INCLUDE:
+		break;
+	case RT_VAR_ASSIGNMENT:
+		r->data.var_assignment.line_no = record_reader__read_varuint(rr);
+		r->data.var_assignment.var_name = record_reader__read_string(rr);
+		r->data.var_assignment.duration = record_reader__read_varuint(rr);
+		break;
+	default:
+		die(1, "Unknown record type in `%s': %d", rr->in_path, type);
+	}
+	return r;
+}
+
 void
-record_reader_free(record_reader *rr)
+record__free(record *r)
+{
+	switch (r->type)
+	{
+	case RT_BEGIN_FILE:
+		free(r->data.begin_file.path);
+		break;
+	case RT_END_FILE:
+		break;
+	case RT_BEGIN_INCLUDE:
+		free(r->data.begin_include.path);
+		break;
+	case RT_END_INCLUDE:
+		break;
+	case RT_VAR_ASSIGNMENT:
+		free(r->data.var_assignment.var_name);
+		break;
+	default:
+		panic("Unknown record type: %d", r->type);
+	}
+	free(r);
+}
+
+void
+record_reader__free(record_reader *rr)
 {
 	free(rr->in_path);
 	fclose(rr->in);
@@ -89,10 +170,49 @@ record_reader_free(record_reader *rr)
 }
 
 static file_header
-record_reader_read_header(record_reader *rr)
+record_reader__read_header(record_reader *rr)
 {
 	file_header hd;
 	if (fscanf(rr->in, "bmake-prof%c", &hd.version) < 1)
 		die(1, "File `%s' does not have a valid header", rr->in_path);
 	return hd;
+}
+
+static uint8_t
+record_reader__read_uint8(record_reader *rr)
+{
+	const int c = getc(rr->in);
+	if (c == EOF)
+		die_errno(1, "Cannot read file `%s'", rr->in_path);
+
+	return (uint8_t)c;
+}
+
+static uint_fast64_t
+record_reader__read_varuint(record_reader *rr)
+{
+	uint_fast64_t n = 0;
+	for (int i = 0;; i += 7) {
+		const uint8_t o = record_reader__read_uint8(rr);
+		n |= (o & 0x7F) << i;
+		if ((o & 0x80) == 0)
+			break;
+	}
+	return n;
+}
+
+static char *
+record_reader__read_string(record_reader *rr)
+{
+	size_t len = record_reader__read_varuint(rr);
+	char *str = malloc(len + 1);
+	if (fread(str, len, 1, rr->in) == 0)
+		die_errno(1, "Cannot read file `%s'", rr->in_path);
+	return str;
+}
+
+record_type
+record__get_type(const record *r)
+{
+	return r->type;
 }
