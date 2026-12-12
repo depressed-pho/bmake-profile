@@ -274,3 +274,156 @@ Vector_Pop(Vector *v)
 	v->len--;
 	return Vector_Get(v, v->len);
 }
+
+#define DEQUE_INITIAL_CAPACITY 8
+void
+Deque_Init(Deque* d, size_t itemSize)
+{
+	d->itemSize = itemSize;
+	d->cap = DEQUE_INITIAL_CAPACITY;
+	d->len = 0;
+	d->front = 0;
+	d->back = 0;
+	d->items = bmake_malloc(d->cap * d->itemSize);
+}
+
+static void *
+Deque_Extend(Deque* d)
+{
+	size_t newCap;
+	unsigned char *newRing;
+	unsigned char *oldRing;
+
+	if (d->len < d->cap)
+		return d->items;
+
+	newCap = d->cap * 2;
+	newRing = bmake_malloc(newCap * d->itemSize);
+	oldRing = d->items;
+	/* Copy [front, cap) */
+	memcpy(newRing,
+	    oldRing + d->front * d->itemSize,
+	    (d->cap - d->front) * d->itemSize);
+	/* Copy [0, back) */
+	memcpy(newRing + (d->cap - d->front) * d->itemSize,
+	    oldRing,
+	    d->back * d->itemSize);
+
+	free(oldRing);
+	d->cap = newCap;
+	d->front = 0;
+	d->back = d->len;
+	d->items = newRing;
+	return d->items;
+}
+
+/*
+ * Add space for a new item to the front of the deque and return a pointer
+ * to that space. The returned data is valid until the next modifying
+ * operation.
+ */
+void *
+Deque_PushFront(Deque* d)
+{
+	unsigned char *items = Deque_Extend(d);
+	d->len++;
+	d->front = d->front > 1 ? d->front - 1 : d->cap - 1;
+	return items + d->front * d->itemSize;
+}
+
+/*
+ * Add space for a new item to the back of the deque and return a pointer
+ * to that space. The returned data is valid until the next modifying
+ * operation.
+ */
+void *
+Deque_PushBack(Deque* d)
+{
+	unsigned char *items;
+	void *item;
+
+	items = Deque_Extend(d);
+	item = items + d->back * d->itemSize;
+	d->len++;
+	d->back = (d->back + 1) % d->cap;
+	return item;
+}
+
+static void *
+Deque_Shrink(Deque* d)
+{
+	size_t newCap;
+	unsigned char *newRing;
+	unsigned char *oldRing;
+
+	if (d->len >= d->cap / 4)
+		return d->items;
+
+	newCap = d->cap / 2;
+	if (newCap < DEQUE_INITIAL_CAPACITY)
+		newCap = DEQUE_INITIAL_CAPACITY;
+	if (d->cap <= newCap)
+		return d->items;
+
+	newRing = bmake_malloc(newCap * d->itemSize);
+	oldRing = d->items;
+	if (d->front <= d->back) {
+		/* Copy [front, back) */
+		memcpy(newRing,
+		    oldRing + d->front * d->itemSize,
+		    (d->back - d->front) * d->itemSize);
+	}
+	else {
+		/* Copy [front, cap) */
+		memcpy(newRing,
+		    oldRing + d->front * d->itemSize,
+		    (d->cap - d->front) * d->itemSize);
+		/* Copy [0, back) */
+		memcpy(newRing + (d->cap - d->front) * d->itemSize,
+		    oldRing,
+		    d->back * d->itemSize);
+	}
+
+	free(oldRing);
+	d->cap = newCap;
+	d->front = 0;
+	d->back = d->len;
+	d->items = newRing;
+	return d->items;
+}
+
+/*
+ * Remove an item from the front of the deque and return a pointer to that
+ * space. The returned data is valid until the next modifying operation.
+ */
+void *
+Deque_PopFront(Deque* d)
+{
+	unsigned char *items;
+	void *item;
+
+	assert(d->len > 0);
+
+	items = Deque_Shrink(d);
+	item = items + d->front * d->itemSize;
+	d->len--;
+	d->front = (d->front + 1) % d->cap;
+	return item;
+}
+
+/*
+ * Remove an item from the back of the deque and return a pointer to that
+ * space. The returned data is valid until the next modifying operation.
+ */
+void *
+Deque_PopBack(Deque* d)
+{
+	unsigned char *items;
+
+	assert(d->len > 0);
+
+	items = Deque_Shrink(d);
+	d->len--;
+	d->back = d->back > 1 ? d->back - 1 : d->cap - 1;
+	return items + d->back * d->itemSize;
+}

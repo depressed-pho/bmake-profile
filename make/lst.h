@@ -78,6 +78,7 @@
 #ifndef MAKE_LST_H
 #define MAKE_LST_H
 
+#include <assert.h>
 #include <sys/param.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -188,6 +189,67 @@ MAKE_INLINE void
 Vector_Done(Vector *v)
 {
 	free(v->items);
+}
+
+/*
+ * Similar to vector but also supports inserting and removing elements at
+ * front.
+ */
+typedef struct Deque {
+	size_t itemSize;	/* size of a single item */
+	size_t cap;		/* capacity */
+	size_t len;		/* number of actually usable elements */
+	size_t front;		/* index of the front */
+	size_t back;		/* index of the back */
+	void *items;		/* memory holding the items */
+} Deque;
+
+void Deque_Init(Deque *, size_t);
+
+/*
+ * Return the number of items in the deque.
+ */
+MAKE_INLINE size_t MAKE_ATTR_USE
+Deque_Size(Deque *d)
+{
+	return d->len;
+}
+
+/*
+ * Return the pointer to the front of the deque.
+ * The returned data is valid until the next modifying operation.
+ */
+MAKE_INLINE void * MAKE_ATTR_USE
+Deque_Front(Deque *d)
+{
+	unsigned char *items = d->items;
+	size_t idx = d->front;
+	assert(d->len > 0);
+	return items + idx * d->itemSize;
+}
+
+/*
+ * Return the pointer to the back of the deque.
+ * The returned data is valid until the next modifying operation.
+ */
+MAKE_INLINE void * MAKE_ATTR_USE
+Deque_Back(Deque *d)
+{
+	unsigned char *items = d->items;
+	size_t idx = d->back > 1 ? d->back - 1 : d->cap - 1;
+	assert(d->len > 0);
+	return items + idx * d->itemSize;
+}
+
+void *Deque_PushFront(Deque *);
+void *Deque_PushBack(Deque *);
+void *Deque_PopFront(Deque *);
+void *Deque_PopBack(Deque *);
+
+MAKE_INLINE void
+Deque_Done(Deque *d)
+{
+	free(d->items);
 }
 
 #endif

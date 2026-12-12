@@ -16,6 +16,7 @@ SRCS+=	make.c
 SRCS+=  make_malloc.c
 SRCS+=  metachar.c
 SRCS+=  parse.c
+SRCS+=	profile.c
 SRCS+=	str.c
 SRCS+=  suff.c
 SRCS+=  targ.c
@@ -23,6 +24,9 @@ SRCS+=  trace.c
 SRCS+=  var.c
 SRCS+=  util.c
 WARNS=	6
+
+CFLAGS+=	-pthread
+LDFLAGS+=	-pthread
 
 # Whether to generate a coverage report after running the tests.
 USE_COVERAGE?=	no		# works only with gcc; clang9 fails to link

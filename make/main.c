@@ -108,6 +108,7 @@
 # include "meta.h"
 #endif
 #include "pathnames.h"
+#include "profile.h"
 #include "trace.h"
 
 /*	"@(#)main.c	8.3 (Berkeley) 3/19/94"	*/
@@ -180,7 +181,7 @@ usage(void)
 	size_t prognameLen = strcspn(progname, "[");
 
 	(void)fprintf(stderr,
-"usage: %.*s [-BeikNnqrSstWwX]\n"
+"usage: %.*s [-BeikNnpqrSstWwX]\n"
 "            [-C directory] [-D variable] [-d flags] [-f makefile]\n"
 "            [-I directory] [-J private] [-j max_jobs] [-m directory]\n"
 "            [-T file] [-V variable] [-v variable]\n"
@@ -550,6 +551,10 @@ MainParseOption(char c, const char *argvalue)
 		opts.noExecute = true;
 		Global_Append(MAKEFLAGS, "-n");
 		break;
+	case 'p':
+		opts.profile = true;
+		Global_Append(MAKEFLAGS, "-p");
+		break;
 	case 'q':
 		opts.query = true;
 		/* Kind of nonsensical, wot? */
@@ -595,7 +600,7 @@ MainParseArgs(int argc, char **argv)
 	char *optscan;
 	bool inOption, dashDash = false;
 
-	const char *optspecs = "BC:D:I:J:NST:V:WXd:ef:ij:km:nqrstv:w";
+	const char *optspecs = "BC:D:I:J:NST:V:WXd:ef:ij:km:npqrstv:w";
 	/* Can't actually use getopt(3) because rescanning is not portable */
 
 rearg:
@@ -1090,6 +1095,7 @@ CmdOpts_Init(void)
 	opts.keepgoing = false;		/* Stop on error */
 	opts.noRecursiveExecute = false; /* Execute all .MAKE targets */
 	opts.noExecute = false;		/* Execute all commands */
+	opts.profile = false;
 	opts.query = false;
 	opts.noBuiltins = false;	/* Read the built-in rules */
 	opts.silent = false;		/* Print commands as executed */
@@ -1457,6 +1463,7 @@ main_Init(int argc, char **argv)
 	Arch_Init();
 	Suff_Init();
 	Trace_Init(tracefile);
+	Profile_Init();
 
 	defaultNode = NULL;
 	(void)time(&now);
@@ -1586,6 +1593,7 @@ main_CleanUp(void)
 	Var_Stats();
 	Targ_Stats();
 
+	Profile_End();
 #ifdef USE_META
 	meta_finish();
 #endif

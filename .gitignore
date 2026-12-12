@@ -1,4 +1,5 @@
 *.o
+*.out
 *.html1
 *.d
 .depend
@@ -8,3 +9,5 @@ make/PSD.doc/make.ps
 make/PSD.doc/make.ps.gz
 make/PSD.doc/make.txt
 make/make
+
+mkprof/mkprof

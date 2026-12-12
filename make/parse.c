@@ -103,6 +103,7 @@
 #include "dir.h"
 #include "job.h"
 #include "pathnames.h"
+#include "profile.h"
 
 /*	"@(#)parse.c	8.3 (Berkeley) 3/19/94"	*/
 MAKE_RCSID("$NetBSD: parse.c,v 1.758 2026/08/22 21:19:47 rillig Exp $");
@@ -1327,6 +1328,7 @@ IncludeFile(const char *file, bool isSystem, bool depinc, bool silent)
 			Parse_Error(PARSE_FATAL, "Cannot open %s", fullname);
 		goto done;
 	}
+	Profile_BeginInclude(CurFile()->lineno, fullname);
 
 	buf = LoadFile(fullname, fd);
 	(void)close(fd);
@@ -1972,11 +1974,17 @@ Parse_Var(VarAssign *var, GNode *scope)
 {
 	FStr avalue;		/* actual value (maybe expanded) */
 
+	if (includes.len > 0)
+		Profile_BeginAssignment(CurFile()->lineno, scope, var->varname);
+
 	VarCheckSyntax(var->op, var->value, scope);
 	if (VarAssign_Eval(var->varname, var->op, var->value, scope, &avalue)) {
 		VarAssignSpecial(var->varname, avalue.str);
 		FStr_Done(&avalue);
 	}
+
+	if (includes.len > 0)
+		Profile_EndAssignment();
 }
 
 
@@ -2287,6 +2295,8 @@ ParseGmakeExport(char *line)
 	}
 	*value++ = '\0';	/* terminate variable */
 
+	Profile_BeginAssignment(CurFile()->lineno, NULL, variable);
+
 	/*
 	 * Expand the value before putting it in the environment.
 	 */
@@ -2295,6 +2305,8 @@ ParseGmakeExport(char *line)
 
 	setenv(variable, value, 1);
 	free(value);
+
+	Profile_EndAssignment();
 }
 
 /*
@@ -2343,8 +2355,15 @@ end_file:
 
 	FStr_Done(&curFile->name);
 	Buf_Done(&curFile->buf);
-	if (curFile->forLoop != NULL)
+	if (curFile->forLoop == NULL) {
+		if (includes.len > 1)
+			Profile_EndInclude();
+		else
+			Profile_EndFile();
+	}
+	else {
 		ForLoop_Free(curFile->forLoop);
+	}
 	Vector_Pop(&includes);
 
 	if (includes.len == 0) {
@@ -2932,6 +2951,7 @@ Parse_File(const char *name, int fd)
 
 	assert(targets == NULL);
 
+	Profile_BeginFile(name);
 	Parse_PushInput(name, 1, 0, buf, NULL);
 
 	do {

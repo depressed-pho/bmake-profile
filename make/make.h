@@ -746,6 +746,9 @@ typedef struct CmdOpts {
 	/* -n: execute almost no commands from the targets */
 	bool noExecute;
 
+	/* -p: profile makefile parsing and variable expansion */
+	bool profile;
+
 	/*
 	 * -q: if true, do not really make anything, just see if the targets
 	 * are out-of-date

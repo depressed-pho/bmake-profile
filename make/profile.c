@@ -1,0 +1,514 @@
+/*	$NetBSD$	*/
+
+/*
+ * Copyright (c) 2026 The NetBSD Foundation, Inc.
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
+ * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+ * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS
+ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ */
+
+/*
+ * Profiling makefile parsing and variable expansion. The file mkprof.out
+ * starts with the following header:
+ *
+ * +--------------+---------+
+ * |    Magic     | Version |
+ * +==============+=========+
+ * | "bmake-prof" |  0x01   |
+ * +--------------+---------+
+ *
+ * After that, any number of records follow. varuint is a variable-length
+ * litle-endian unsigned integer which is represented as follows:
+ *
+ * n <=     0x7F: 1xxxxxxx                   (1 octet)
+ * n <=   0x3FFF: 1xxxxxxx 0xxxxxxx          (2 octets)
+ * n <= 0x1FFFFF: 1xxxxxxx 0xxxxxxx 0xxxxxxx (3 octets)
+ * ...
+ *
+ * Strings are represented as follows:
+ * +---------+------------------------+
+ * | Length  |         Data           |
+ * +=========+========================+
+ * | varuint | (any number of octets) |
+ * +---------+------------------------+
+ *
+ * Beginning of the top-level makefile:
+ * +------+-------------------+----------+
+ * | Type | Process |  Time   | FilePath |
+ * +======+=========+=========+==========+
+ * | 0x01 | varuint | varuint |  string  |
+ * +------+---------+---------+----------+
+ * where "Process" is an identifier that uniquely identifies a
+ * process. "Time" is a monotonic wallclock time in microseconds with
+ * unspecified epoch.
+ *
+ * End of the top-level makefile:
+ * +------+---------+---------+
+ * | Type | Process |  Time   |
+ * +======+=========+=========+
+ * | 0x02 | varuint | varuint |
+ * +------+---------+---------+
+ *
+ * Beginning of including a makefile:
+ * +------+-------------------+---------+----------+
+ * | Type | Process |  Time   | LineNo  | FilePath |
+ * +======+=========+=========+=========+==========+
+ * | 0x03 | varuint | varuint | varuint |  string  |
+ * +------+---------+---------+---------+----------+
+ * where LineNo is the line number of the current file that had the
+ * .include directive. FilePath is the file it included.
+ *
+ * End of including a makefile:
+ * +------+---------+---------+
+ * | Type | Process |  Time   |
+ * +======+=========+=========+
+ * | 0x04 | varuint | varuint |
+ * +------+---------+---------+
+ *
+ * Variable assignment:
+ * +------+---------+---------+---------+---------+----------+
+ * | Type | Process |  Time   | LineNo  | VarName | Duration |
+ * +======+=========+=========+=========+=========+==========+
+ * | 0x05 | varuint | varuint | varuint | string  | varuint  |
+ * +------+---------+---------+---------+---------+----------+
+ * where Duration is the time taken for the assignment in microseconds.
+ */
+
+#include <errno.h>
+#include <inttypes.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/param.h>
+#include <time.h>
+
+#include "make.h"
+#include "profile.h"
+
+typedef struct {
+	uint8_t version;
+} Header;
+
+typedef enum {
+	RT_BEGIN_FILE = 0x01,
+	RT_END_FILE,
+	RT_BEGIN_INCLUDE,
+	RT_END_INCLUDE,
+	RT_VAR_ASSIGNMENT,
+} RecordType;
+
+typedef struct {
+	RecordType type;
+	uint_fast64_t process;
+	uint_fast64_t time;
+	union {
+		struct {
+			char *fName;
+		} beginFile;
+		struct {
+			size_t lineNo;
+			char *fName;
+		} beginInclude;
+		struct {
+			size_t lineNo;
+			char *varName;
+			uint_fast64_t duration;
+		} varAssignment;
+	} data;
+} Record;
+
+static FILE *profOut = NULL;
+static uint_fast64_t process;
+static pthread_t recorderThr;
+
+static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t recorderNotified = PTHREAD_COND_INITIALIZER;
+static bool shouldStop;
+static Deque writeQ;
+static Record lastAssignment;
+
+static void* Recorder_Main(void*);
+static void Header_Write(FILE *, Header *);
+static void Header_Read(FILE *, const char *, Header *);
+static void Record_WriteAndDestroy(FILE *, Record *);
+static void Record_WriteCommonHeader(FILE *, Record *);
+static void Record_WriteString(FILE *, const char *);
+static void Record_WriteVarUInt(FILE *, uintmax_t);
+
+static void
+Record_Init(Record *r, RecordType type)
+{
+	struct timespec ts;
+
+	r->type = type;
+	r->process = process;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+		Punt("Can't get CLOCK_MONOTONIC: %s", strerror(errno));
+	r->time = (uint_fast64_t)ts.tv_sec * 1000 * 1000 +
+	    (uint_fast64_t)ts.tv_nsec / 1000;
+}
+
+static uint_fast64_t
+Record_MeasureDuration(const Record *r)
+{
+	struct timespec ts;
+	uint_fast64_t time;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+		Punt("Can't get CLOCK_MONOTONIC: %s", strerror(errno));
+	time = (uint_fast64_t)ts.tv_sec * 1000 * 1000 +
+	    (uint_fast64_t)ts.tv_nsec / 1000;
+	return time - r->time;
+}
+
+void
+Profile_Init(void)
+{
+	char *outFile;
+	char buf[MAXPATHLEN + 1];
+
+	if (!opts.profile)
+		return;
+
+	/* Find out where to place mkprof.out */
+	outFile = getenv("MAKE_PROF_OUTPUT");
+	if (outFile == NULL) {
+		FStr objdir = Var_Value(SCOPE_GLOBAL, ".OBJDIR");
+		assert(objdir.str != NULL);
+		if ((size_t)snprintf(buf, sizeof(buf), "%s/mkprof.out", objdir.str) >= sizeof(buf))
+			Punt(".OBJDIR too long: %s", objdir.str);
+		outFile = buf;
+		if (setenv("MAKE_PROF_OUTPUT", outFile, 1) != 0)
+			Punt("Can't set MAKE_PROF_OUTPUT: %s", strerror(errno));
+	}
+
+	/* Open it for appending, take a lock, and if it's empty, write a
+	 * header.
+	 */
+	if ((profOut = fopen(outFile, "a+")) == NULL)
+		Punt("Cannot open `%s' for writing: %s", outFile, strerror(errno));
+
+	flock(fileno(profOut), LOCK_EX);
+	if (ftell(profOut) == 0) {
+		/* 1 is the current version. */
+		Header hd = {.version = 1};
+		Header_Write(profOut, &hd);
+		fflush(profOut);
+	}
+	else {
+		/* It's not empty. Check if it's reallly a file we
+		 * expect.
+		 */
+		Header hd;
+
+		fseek(profOut, 0, SEEK_SET);
+		Header_Read(profOut, outFile, &hd);
+
+		switch (hd.version) {
+		case 1:
+			/* It's the current version. */
+			break;
+		default:
+			Punt("Unknown file version in `%s': %"PRIu8, outFile, hd.version);
+		}
+	}
+	flock(fileno(profOut), LOCK_UN);
+
+	/* Can't just use getpid(2) because it may wrap around. Place it on
+	 * the higher half of the 64 bits and fill the rest with random.
+	 */
+	process = (uint_fast64_t)getpid() << 32 | (uint_fast64_t)random();
+	shouldStop = false;
+	Deque_Init(&writeQ, sizeof(Record));
+	lastAssignment.data.varAssignment.lineNo = 0;
+
+	/* Profiling is obviously very sensitive to timing, but we must
+	 * always flock(2) our output file because there are potentially
+	 * many processes that have to write records concurrently to it. So
+	 * we spawn a separate thread to offload the file I/O.
+	 */
+	if (pthread_create(&recorderThr, NULL, Recorder_Main, NULL) != 0)
+		Punt("Failed to spawn a thread: %s", strerror(errno));
+
+	/* writeQ is shared between the main thread and the recorder
+	 * thread, and is synchronized using mutex. The ownership of
+	 * profOut has been moved to the recorder thread at this point.
+	 */
+}
+
+void
+Profile_End(void)
+{
+	if (!opts.profile)
+		return;
+
+	pthread_mutex_lock(&mutex);
+	shouldStop = true;
+	pthread_mutex_unlock(&mutex);
+	pthread_cond_signal(&recorderNotified);
+	pthread_join(recorderThr, NULL);
+
+	Deque_Done(&writeQ);
+	fclose(profOut);
+	profOut = NULL;
+}
+
+void
+Profile_BeginFile(const char *fName)
+{
+	char *fNameCopy;
+	char buf[MAXPATHLEN + 1];
+	Record *rec;
+
+	if (!opts.profile)
+		return;
+
+	if (fName[0] != '/' && strcmp(fName, "(stdin)") != 0) {
+		cached_realpath(fName, buf);
+		fName = buf;
+	}
+
+	fNameCopy = bmake_strdup(fName);
+	pthread_mutex_lock(&mutex);
+
+	rec = Deque_PushBack(&writeQ);
+	Record_Init(rec, RT_BEGIN_FILE);
+	rec->data.beginFile.fName = fNameCopy;
+
+	pthread_mutex_unlock(&mutex);
+	pthread_cond_signal(&recorderNotified);
+}
+
+void
+Profile_EndFile(void)
+{
+	Record *rec;
+
+	if (!opts.profile)
+		return;
+
+	pthread_mutex_lock(&mutex);
+
+	rec = Deque_PushBack(&writeQ);
+	Record_Init(rec, RT_END_FILE);
+
+	pthread_mutex_unlock(&mutex);
+	pthread_cond_signal(&recorderNotified);
+}
+
+void
+Profile_BeginInclude(unsigned lineNo, const char *fName)
+{
+	char *fNameCopy;
+	Record *rec;
+
+	if (!opts.profile)
+		return;
+
+	assert(fName[0] == '/'); // fName is expected to be an absolute path.
+
+	fNameCopy = bmake_strdup(fName);
+	pthread_mutex_lock(&mutex);
+
+	rec = Deque_PushBack(&writeQ);
+	Record_Init(rec, RT_BEGIN_INCLUDE);
+	rec->data.beginInclude.lineNo = lineNo;
+	rec->data.beginInclude.fName = fNameCopy;
+
+	pthread_mutex_unlock(&mutex);
+	pthread_cond_signal(&recorderNotified);
+}
+
+void
+Profile_EndInclude(void)
+{
+	Record *rec;
+
+	if (!opts.profile)
+		return;
+
+	pthread_mutex_lock(&mutex);
+
+	rec = Deque_PushBack(&writeQ);
+	Record_Init(rec, RT_END_INCLUDE);
+
+	pthread_mutex_unlock(&mutex);
+	pthread_cond_signal(&recorderNotified);
+}
+
+void
+Profile_BeginAssignment(unsigned lineNo, GNode* scope, const char *varName)
+{
+	char* varNameExpanded;
+
+	if (!opts.profile)
+		return;
+
+	/* Assert that there is no assignment going on at the moment. */
+	assert(lastAssignment.data.varAssignment.lineNo == 0);
+
+	if (scope == NULL) {
+		varNameExpanded = bmake_strdup(varName);
+	}
+	else {
+		FStr tmp = FStr_InitRefer(varName);
+		Var_Expand(&tmp, scope, VARE_EVAL);
+		varNameExpanded = FStr_ToOwned(&tmp);
+	}
+
+	Record_Init(&lastAssignment, RT_VAR_ASSIGNMENT);
+	lastAssignment.data.varAssignment.lineNo = lineNo;
+	lastAssignment.data.varAssignment.varName = varNameExpanded;
+}
+
+void
+Profile_EndAssignment(void)
+{
+	Record *rec;
+
+	if (!opts.profile)
+		return;
+
+	/* Assert that an assignment is going on. */
+	assert(lastAssignment.data.varAssignment.lineNo != 0);
+
+	lastAssignment.data.varAssignment.duration =
+	    Record_MeasureDuration(&lastAssignment);
+
+	pthread_mutex_lock(&mutex);
+
+	rec = Deque_PushBack(&writeQ);
+	memcpy(rec, &lastAssignment, sizeof(Record));
+
+	pthread_mutex_unlock(&mutex);
+	pthread_cond_signal(&recorderNotified);
+
+	/* The assignment is over. */
+	lastAssignment.data.varAssignment.lineNo = 0;
+}
+
+static void*
+Recorder_Main(void*)
+{
+	pthread_mutex_lock(&mutex);
+	while (true) {
+		Record rec;
+
+		while (!shouldStop && Deque_Size(&writeQ) == 0)
+			pthread_cond_wait(&recorderNotified, &mutex);
+
+		/* We must not stop, even if we're asked to, until the
+		 * queue is completely drained.
+		 */
+		if (shouldStop && Deque_Size(&writeQ) == 0)
+			break;
+
+		/* We can't hold the lock while writing the record to the
+		 * file. If we held it, then what's the point of having a
+		 * separate thread? So move the record out of the queue and
+		 * release the lock immediately.
+		 */
+		memcpy(&rec, Deque_PopFront(&writeQ), sizeof(Record));
+		pthread_mutex_unlock(&mutex);
+
+		flock(fileno(profOut), LOCK_EX);
+		Record_WriteAndDestroy(profOut, &rec);
+		fflush(profOut);
+		flock(fileno(profOut), LOCK_UN);
+
+		pthread_mutex_lock(&mutex);
+	}
+	pthread_mutex_unlock(&mutex);
+	return NULL;
+}
+
+static void
+Record_WriteAndDestroy(FILE *out, Record *rec)
+{
+	Record_WriteCommonHeader(out, rec);
+	switch (rec->type) {
+	case RT_BEGIN_FILE:
+		Record_WriteString(out, rec->data.beginFile.fName);
+		free(rec->data.beginFile.fName);
+		break;
+
+	case RT_END_FILE:
+		break;
+
+	case RT_BEGIN_INCLUDE:
+		Record_WriteVarUInt(out, rec->data.beginInclude.lineNo);
+		Record_WriteString(out, rec->data.beginInclude.fName);
+		free(rec->data.beginInclude.fName);
+		break;
+
+	case RT_END_INCLUDE:
+		break;
+
+	case RT_VAR_ASSIGNMENT:
+		Record_WriteVarUInt(out, rec->data.varAssignment.lineNo);
+		Record_WriteString(out, rec->data.varAssignment.varName);
+		Record_WriteVarUInt(out, rec->data.varAssignment.duration);
+		free(rec->data.varAssignment.varName);
+		break;
+
+	default:
+		Punt("Unknown record type: %d", rec->type);
+	}
+}
+
+static void
+Header_Write(FILE *out, Header *hd)
+{
+	fprintf(out, "bmake-prof%c", hd->version);
+}
+
+static void
+Header_Read(FILE *in, const char *fName, Header *hd)
+{
+	if (fscanf(in, "bmake-prof%c", &hd->version) < 1)
+		Punt("File `%s' does not have a valid header", fName);
+}
+
+static void
+Record_WriteCommonHeader(FILE *out, Record *rec)
+{
+	putc_unlocked(rec->type, out);
+	Record_WriteVarUInt(out, rec->process);
+	Record_WriteVarUInt(out, rec->time);
+}
+
+static void
+Record_WriteString(FILE *out, const char *str) {
+	Record_WriteVarUInt(out, strlen(str));
+	fputs(str, out);
+}
+
+static void
+Record_WriteVarUInt(FILE *out, uintmax_t n)
+{
+	while (n > 0x7F) {
+		putc_unlocked((int)(0x80 | (n & 0x7F)), out);
+		n >>= 7;
+	}
+	putc_unlocked((int)n, out);
+}

@@ -94,6 +94,28 @@ FStr_InitRefer(const char *str)
 	return fstr;
 }
 
+/*
+ * Extract an ownership out of a string. The original string is consumed in
+ * the process and it no longer needs to be FStr_Done()'ed, though it's
+ * harmless to do it.
+ */
+MAKE_INLINE char *
+FStr_ToOwned(FStr *fstr)
+{
+	char *owned;
+	if (fstr->freeIt) {
+		owned = fstr->freeIt;
+		fstr->freeIt = NULL;
+	}
+	else {
+		owned = bmake_strdup(fstr->str);
+	}
+#ifdef CLEANUP
+	fstr->freeIt = NULL;
+#endif
+	return owned;
+}
+
 MAKE_INLINE void
 FStr_Done(FStr *fstr)
 {
