@@ -1,13 +1,16 @@
 #	$NetBSD$
 
 PROG=	mkprof
+SRCS+=	statistics.c
 SRCS+=	err.c
+SRCS+=	hashmap.c
 SRCS+=	main.c
 SRCS+=	options.c
 SRCS+=	record.c
+SRCS+=	vector.c
 WARNS=	6
 
-CFLAGS+=	-std=gnu18
+CFLAGS+=	-std=gnu11
 
 # Set this to "yes" to show a backtrace on panic.
 USE_EXECINFO?=	yes

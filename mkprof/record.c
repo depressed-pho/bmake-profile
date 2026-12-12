@@ -99,15 +99,28 @@ record_reader__new(const char *path)
 	return rr;
 }
 
+void
+record_reader__free(record_reader *rr)
+{
+	free(rr->in_path);
+	if (rr->in)
+		fclose(rr->in);
+	free(rr);
+}
+
 record *
 record_reader__next(record_reader *rr)
 {
 	const int type = getc(rr->in);
 	if (type == EOF) {
-		if (feof(rr->in))
+		if (feof(rr->in)) {
+			fclose(rr->in);
+			rr->in = NULL;
 			return NULL;
-		else
+		}
+		else {
 			die_errno(1, "Cannot read file `%s'", rr->in_path);
+		}
 	}
 
 	record *r = malloc(sizeof(record));
@@ -159,14 +172,6 @@ record__free(record *r)
 		panic("Unknown record type: %d", r->type);
 	}
 	free(r);
-}
-
-void
-record_reader__free(record_reader *rr)
-{
-	free(rr->in_path);
-	fclose(rr->in);
-	free(rr);
 }
 
 static file_header

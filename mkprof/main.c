@@ -29,23 +29,16 @@
 #include <unistd.h>
 
 #include "options.h"
-#include "record.h"
+#include "statistics.h"
 
 int
 main(int argc, char *argv[])
 {
 	options *opts = options__new(argc, argv);
-	record_reader *rr = record_reader__new(opts->in_file);
+	statistics *st = statistics__new(
+		record_reader__new(opts->in_file));
 
-	size_t n = 0;
-	record* r;
-	while ((r = record_reader__next(rr)) != NULL) {
-		n++;
-		record__free(r);
-	}
-	printf("Read %d records\n", (int)n);
-
-	record_reader__free(rr);
+	statistics__free(st);
 	options__free(opts);
 	return 0;
 }

@@ -1,0 +1,501 @@
+/*	$NetBSD$	*/
+
+/*
+ * Copyright (c) 2026 The NetBSD Foundation, Inc.
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
+ * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+ * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS
+ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ */
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "hashmap.h"
+
+#define verify(cond)							      \
+	if (!(cond)) {							      \
+		fprintf(stderr, "Assertion failed in %s at %s:%d: %s\n",      \
+		    __func__, __FILE__, __LINE__, #cond);		      \
+		abort();						      \
+	}
+
+typedef struct untyped_hashmap_slot {
+	/* The LSB of the hash is repurposed. 0 being an empty slot, and 1
+	 * being a full one.
+	 */
+	size_t hash;
+	/* DIB stands for Distance to Initial Bucket. */
+	size_t dib;
+	/* A key, followed by a value. */
+	uint8_t pair[];
+} untyped_hashmap_slot;
+
+struct untyped_hashmap {
+	untyped_hashmap__equal_keys_t eq;
+	untyped_hashmap__hash_key_t hasher;
+	untyped_hashmap__destroy_key_t dkey;
+	untyped_hashmap__destroy_value_t dval;
+	size_t ksiz;
+	size_t vsiz;
+	size_t cap; /* invariant: cap is a power of 2 */
+	size_t count;
+	double factor;
+	void *slots;
+};
+
+__attribute__((__pure__))
+static bool
+untyped_hashmap_slot__is_occupied(const untyped_hashmap_slot *s)
+{
+	return s->hash & 1;
+}
+
+__attribute__((__pure__))
+static size_t
+untyped_hashmap_slot__get_hash(const untyped_hashmap_slot *s)
+{
+	return s->hash >> 1;
+}
+
+static void
+untyped_hashmap_slot__set_hash(untyped_hashmap_slot *s, size_t hash)
+{
+	s->hash = hash << 1 | 1;
+}
+
+__attribute__((__pure__))
+static size_t
+untyped_hashmap_slot__get_dib(const untyped_hashmap_slot *s)
+{
+	return s->dib;
+}
+
+static void
+untyped_hashmap_slot__set_dib(untyped_hashmap_slot *s, size_t dib)
+{
+	s->dib = dib;
+}
+
+__attribute__((__pure__))
+static size_t
+untyped_hashmap__slot_size(const untyped_hashmap *m)
+{
+	return sizeof(untyped_hashmap_slot) + m->ksiz + m->vsiz;
+}
+
+__attribute__((__pure__))
+static untyped_hashmap_slot *
+untyped_hashmap__get_slot(untyped_hashmap *m, size_t idx)
+{
+	uint8_t *slots = m->slots;
+	return (untyped_hashmap_slot *)(slots + idx * untyped_hashmap__slot_size(m));
+}
+
+__attribute__((__pure__))
+static void *
+untyped_hashmap__slot_key(untyped_hashmap *, untyped_hashmap_slot *s)
+{
+	return &s->pair[0];
+}
+
+__attribute__((__pure__))
+static void *
+untyped_hashmap__slot_value(untyped_hashmap *m, untyped_hashmap_slot *s)
+{
+	return &s->pair[m->ksiz];
+}
+
+__attribute__((__pure__))
+static bool
+untyped_hashmap__slot_key_equals(
+	untyped_hashmap *m, untyped_hashmap_slot *s, size_t hash, const void *key)
+{
+	return untyped_hashmap_slot__get_hash(s) == hash &&
+	    m->eq(untyped_hashmap__slot_key(m, s), key);
+}
+
+static void
+untyped_hashmap__clear_slot(untyped_hashmap *m, untyped_hashmap_slot *s)
+{
+	if (untyped_hashmap_slot__is_occupied(s)) {
+		if (m->dkey)
+			m->dkey(untyped_hashmap__slot_key(m, s));
+		if (m->dval)
+			m->dval(untyped_hashmap__slot_value(m, s));
+		s->hash = 0;
+	}
+}
+
+static void
+untyped_hashmap__occupy_slot(
+	untyped_hashmap *m, untyped_hashmap_slot *s, size_t hash, size_t dib, void *key, void *value)
+{
+	untyped_hashmap__clear_slot(m, s);
+	untyped_hashmap_slot__set_hash(s, hash);
+	untyped_hashmap_slot__set_dib(s, dib);
+	memcpy(untyped_hashmap__slot_key(m, s), key, m->ksiz);
+	memcpy(untyped_hashmap__slot_value(m, s), value, m->vsiz);
+}
+
+static void
+untyped_hashmap__swap_slot(
+	untyped_hashmap *m, untyped_hashmap_slot *s, size_t *hash, size_t *dib, void *key, void *value)
+{
+	untyped_hashmap_slot tmp;
+	memcpy(&tmp, s, untyped_hashmap__slot_size(m));
+
+	untyped_hashmap_slot__set_hash(s, *hash);
+	untyped_hashmap_slot__set_dib(s, *dib);
+	memcpy(untyped_hashmap__slot_key(m, s), key, m->ksiz);
+	memcpy(untyped_hashmap__slot_value(m, s), value, m->vsiz);
+
+	*hash = untyped_hashmap_slot__get_hash(&tmp);
+	*dib = untyped_hashmap_slot__get_dib(&tmp);
+	memcpy(key, untyped_hashmap__slot_key(m, &tmp), m->ksiz);
+	memcpy(value, untyped_hashmap__slot_value(m, &tmp), m->vsiz);
+}
+
+__attribute__((__pure__))
+static double
+untyped_hashmap__get_load(const untyped_hashmap *m)
+{
+	return (double)m->count / (double)m->cap;
+}
+
+static bool
+untyped_hashmap__insert_impl(untyped_hashmap *m, size_t hash, void *key, void *value);
+
+static void
+untyped_hashmap__rehash(untyped_hashmap *m, size_t new_cap)
+{
+	untyped_hashmap tmp;
+	memcpy(&tmp, m, sizeof(tmp));
+	m->cap = new_cap;
+	m->count = 0;
+	m->slots = calloc(new_cap, untyped_hashmap__slot_size(m));
+	verify(m->slots);
+	for (size_t i = 0; i < tmp.cap; i++) {
+		untyped_hashmap_slot *s = untyped_hashmap__get_slot(&tmp, i);
+		if (untyped_hashmap_slot__is_occupied(s)) {
+			const size_t hash = untyped_hashmap_slot__get_hash(s);
+			void *key = untyped_hashmap__slot_key(m, s);
+			void *value = untyped_hashmap__slot_value(m, s);
+			untyped_hashmap__insert_impl(m, hash, key, value);
+		}
+	}
+	free(tmp.slots);
+}
+
+untyped_hashmap *
+untyped_hashmap__new(
+	untyped_hashmap__equal_keys_t equal_keys,
+	untyped_hashmap__hash_key_t hash_key,
+	untyped_hashmap__destroy_key_t destroy_key,
+	untyped_hashmap__destroy_value_t destroy_value,
+	size_t key_size,
+	size_t value_size,
+	size_t initial_capacity,
+	double load_factor)
+{
+	assert(equal_keys);
+	assert(hash_key);
+	untyped_hashmap *m = malloc(sizeof(untyped_hashmap));
+	verify(m != NULL);
+	m->eq = equal_keys;
+	m->hasher = hash_key;
+	m->dkey = destroy_key;
+	m->dval = destroy_value;
+	m->ksiz = key_size;
+	m->vsiz = value_size;
+	m->cap = 0;
+	m->count = 0;
+	m->factor = load_factor;
+	m->slots = NULL;
+	return m;
+}
+
+void untyped_hashmap__free(untyped_hashmap *m)
+{
+	assert(m);
+	untyped_hashmap__clear(m);
+	free(m);
+}
+
+size_t
+untyped_hashmap__size(const untyped_hashmap *m)
+{
+	assert(m);
+	return m->count;
+}
+
+static untyped_hashmap_slot*
+untyped_hashmap__find(untyped_hashmap *m, const void *key, size_t* found_pos)
+{
+	if (!m->count)
+		return NULL;
+
+	const size_t hash = m->hasher(key) >> 1;
+	const size_t mask = m->cap - 1; /* because it's a power of 2 */
+
+	size_t pos = hash & mask;
+	size_t dib = 0;
+	while (true) {
+		untyped_hashmap_slot *s = untyped_hashmap__get_slot(m, pos);
+
+		if (!untyped_hashmap_slot__is_occupied(s)) {
+			/* Found an empty slot. The key definitely doesn't
+			 * exist in the map.
+			 */
+			return NULL;
+		}
+		else if (dib > untyped_hashmap_slot__get_dib(s)) {
+			/* Found an occupied slot but it's richer than us,
+			 * which also means the key doesn't exist. It
+			 * cannot be the key we're searching for, because
+			 * if it was, there would been a swap during
+			 * insertion.
+			 */
+			return NULL;
+		}
+		else if (untyped_hashmap__slot_key_equals(m, s, hash, key)) {
+			/* This is the key we've been searching for. */
+			if (found_pos)
+				*found_pos = pos;
+			return s;
+		}
+		else {
+			pos = (pos + 1) & mask;
+			dib++;
+		}
+	}
+}
+
+bool
+untyped_hashmap__contains(const untyped_hashmap *m, const void *key)
+{
+	assert(m);
+	assert(key);
+	return untyped_hashmap__find(HASHMAP__UNCONST(m), key, NULL) != NULL;
+}
+
+void *
+untyped_hashmap__get(untyped_hashmap *m, const void *key)
+{
+	assert(m);
+	assert(key);
+	untyped_hashmap_slot *s = untyped_hashmap__find(m, key, NULL);
+	return s ? untyped_hashmap__slot_value(m, s) : NULL;
+}
+
+void untyped_hashmap__clear(untyped_hashmap *m)
+{
+	assert(m);
+	if (m->dkey || m->dval) {
+		for (size_t i = 0; i < m->cap; i++) {
+			untyped_hashmap_slot *s = untyped_hashmap__get_slot(m, i);
+			untyped_hashmap__clear_slot(m, s);
+		}
+	}
+	free(m->slots);
+	m->cap = 0;
+	m->count = 0;
+	m->slots = NULL;
+}
+
+bool
+untyped_hashmap__insert(untyped_hashmap *m, void *key, void *value)
+{
+	assert(m);
+	assert(key);
+	if (!m->cap || untyped_hashmap__get_load(m) >= m->factor) {
+		/* The map is becoming too occupied. Needs to grow. */
+		untyped_hashmap__rehash(m, m->cap * 2);
+	}
+	const size_t hash = m->hasher(key) >> 1;
+	return untyped_hashmap__insert_impl(m, hash, key, value);
+}
+
+static bool
+untyped_hashmap__insert_impl(untyped_hashmap *m, size_t hash, void *key, void *value)
+{
+	const size_t mask = m->cap - 1; /* because it's a power of 2 */
+
+	size_t pos = hash & mask;
+	size_t dib = 0;
+	while (true) {
+		untyped_hashmap_slot *s = untyped_hashmap__get_slot(m, pos);
+
+		if (!untyped_hashmap_slot__is_occupied(s)) {
+			/* Found an empty slot. The key definitely doesn't
+			 * exist in the map.
+			 */
+			untyped_hashmap__occupy_slot(m, s, hash, dib, key, value);
+			m->count++;
+			return false;
+		}
+		else if (dib > untyped_hashmap_slot__get_dib(s)) {
+			/* Found an occupied slot but it's richer than us,
+			 * which also means the key doesn't exist. Replace
+			 * the slot with the current key, and continue to
+			 * find another slot for the rich (which is going
+			 * to be poorer).
+			 */
+			untyped_hashmap__swap_slot(m, s, &hash, &dib, key, value);
+		}
+		else if (untyped_hashmap__slot_key_equals(m, s, hash, key)) {
+			/* Found an old key. Destroy it, and place the new
+			 * one here.
+			 */
+			untyped_hashmap__occupy_slot(m, s, hash, dib, key, value);
+			m->count++;
+			return true;
+		}
+
+		pos = (pos + 1) & mask;
+		dib++;
+	}
+}
+
+bool
+untyped_hashmap__remove(untyped_hashmap *m, const void *key)
+{
+	assert(m);
+	assert(key);
+
+	size_t pos;
+	untyped_hashmap_slot *s = untyped_hashmap__find(m, key, &pos);
+	if (!s) {
+		return false;
+	}
+
+	untyped_hashmap__clear_slot(m, s);
+	m->count--;
+
+	/* It's not obvious what to do when the map becomes too
+	 * vacant. More specifically, what should the lower bound of the
+	 * load factor be for a shrinking rehash to happen? For now we use
+	 * m->factor/4 as the threshold, but there might be a better
+	 * number.
+	 */
+	if (untyped_hashmap__get_load(m) < m->factor / 4) {
+		untyped_hashmap__rehash(m, m->cap / 2);
+		return true;
+	}
+
+	/* The map isn't too vacant yet. But either way we must not leave
+	 * the cleared slot behind, because it will hinder future
+	 * searching. We could leave a deletion marker there, but someone
+	 * found that it was better to shift elements backwards to fill the
+	 * gap. So let's do that instead:
+	 * https://codecapsule.com/2013/11/17/robin-hood-hashing-backward-shift-deletion/
+	 */
+	const size_t mask = m->cap - 1;
+	while (true) {
+		const size_t next_pos = (pos + 1) & mask;
+		untyped_hashmap_slot *next_s =
+		    untyped_hashmap__get_slot(m, next_pos);
+
+		if (!untyped_hashmap_slot__is_occupied(next_s)) {
+			/* Found an empty slot, which means we are done. */
+			break;
+		}
+		else if (untyped_hashmap_slot__get_dib(next_s) == 0) {
+			/* Found an occupied slot with infinite wealth!
+			 * We're done in this case too!
+			 */
+			break;
+		}
+		else {
+			/* Moving the element means its dib should be
+			 * decreased. It is getting one step closer to its
+			 * ideal position.
+			 */
+			untyped_hashmap_slot__set_dib(
+				next_s,
+				untyped_hashmap_slot__get_dib(next_s) - 1);
+			memcpy(s, next_s, untyped_hashmap__slot_size(m));
+			pos = next_pos;
+		}
+	}
+	return true;
+}
+
+void
+untyped_hashmap__init_iterator(untyped_hashmap *m, untyped_hashmap_iterator *it)
+{
+	assert(m);
+	it->val1 = m;
+	for (size_t i = 0; i < m->cap; i++) {
+		untyped_hashmap_slot *s = untyped_hashmap__get_slot(m, i);
+		if (untyped_hashmap_slot__is_occupied(s)) {
+			/* It's in fact a pointer to the map and the slot
+			 * index!
+			 */
+			it->val2 = i;
+			return;
+		}
+	}
+	/* The map is empty. The iterator points at an out-of-bounds place.
+	 */
+	it->val2 = m->cap;
+}
+
+const void *
+untyped_hashmap_iterator__key(const untyped_hashmap_iterator *it)
+{
+	assert(it);
+	untyped_hashmap *m = it->val1;
+	untyped_hashmap_slot *s = untyped_hashmap__get_slot(m, it->val2);
+	assert(untyped_hashmap_slot__is_occupied(s));
+
+	return untyped_hashmap__slot_key(m, s);
+}
+
+void *
+untyped_hashmap_iterator__value(const untyped_hashmap_iterator *it)
+{
+	assert(it);
+	untyped_hashmap *m = it->val1;
+	untyped_hashmap_slot *s = untyped_hashmap__get_slot(m, it->val2);
+	assert(untyped_hashmap_slot__is_occupied(s));
+
+	return untyped_hashmap__slot_value(m, s);
+}
+
+bool
+untyped_hashmap_iterator__next(untyped_hashmap_iterator *it)
+{
+	assert(it);
+	untyped_hashmap *m = it->val1;
+
+	for (size_t i = it->val2 + 1; i < m->cap; i++) {
+		untyped_hashmap_slot *s = untyped_hashmap__get_slot(m, i);
+		if (untyped_hashmap_slot__is_occupied(s)) {
+			it->val2 = i;
+			return true;
+		}
+	}
+	it->val2 = m->cap;
+	return false;
+}

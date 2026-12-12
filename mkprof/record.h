@@ -42,8 +42,8 @@ typedef struct record record;
 typedef struct record_reader record_reader;
 
 record_reader *record_reader__new(const char *path);
-record *record_reader__next(record_reader *rr);
 void record_reader__free(record_reader *rr);
+record *record_reader__next(record_reader *rr);
 
 record_type record__get_type(const record *r);
 void record__free(record *r);
