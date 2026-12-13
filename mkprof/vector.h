@@ -28,14 +28,16 @@
 
 #pragma once
 
+#if defined(HAVE_NBCOMPAT_H)
+#  include <nbcompat/config.h>
+#  include <nbcompat/cdefs.h>
+#else
+#  include <sys/cdefs.h>
+#endif
 #include <assert.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
-
-/* Private */
-#define VECTOR__UNCONST(x)						      \
-	((void *)(intptr_t)(const void*)(x))
 
 typedef struct untyped_vector untyped_vector;
 typedef void (*untyped_vector__destroy_element_t)(void *element);
@@ -62,7 +64,7 @@ __attribute__((__pure__))
 static inline void *
 untyped_vector__get(untyped_vector *v, size_t idx)
 {
-	return VECTOR__UNCONST(untyped_vector__get_const(v, idx));
+	return __UNCONST(untyped_vector__get_const(v, idx));
 }
 
 __attribute__((__pure__))
@@ -77,7 +79,7 @@ __attribute__((__pure__))
 static inline void *
 untyped_vector__back(untyped_vector *v)
 {
-	return VECTOR__UNCONST(untyped_vector__back_const(v));
+	return __UNCONST(untyped_vector__back_const(v));
 }
 
 void untyped_vector__clear(untyped_vector *v);
@@ -85,89 +87,92 @@ void untyped_vector__clear(untyped_vector *v);
 /* Takes the ownership of the given element. */
 void untyped_vector__push_back(untyped_vector *v, void *elem);
 
+/* Remove and destroy the last element of the vector. */
 void
 untyped_vector__pop_back(untyped_vector *v);
 
 /* Typed vectors */
-#define VECTOR__TYPE(name) struct vector_of__ ## name
-#define VECTOR__DEFINE(name, type, dtor)				      \
-	struct vector_of__ ## name {					      \
-		untyped_vector v;					      \
-	};								      \
+#define VECTOR_OF(name) struct vector_of__ ## name
+#define VECTOR_DEFINE(name, type, dtor)					      \
+	VECTOR_OF(name);						      \
+	typedef void (*vector_of__ ## name ## __destroy_element_t)(type *);   \
 									      \
 	__attribute__((__warn_unused_result__))				      \
-	static inline VECTOR__TYPE(name) *				      \
+	static inline VECTOR_OF(name) *					      \
 	vector_of__ ## name ## __new(void)				      \
 	{								      \
-		return (VECTOR__TYPE(name) *)				      \
-		    untyped_vector__new(sizeof(type), dtor);		      \
+		return (VECTOR_OF(name) *)				      \
+		    untyped_vector__new(				      \
+			    __FPTRCAST(untyped_vector__destroy_element_t,     \
+				(vector_of__ ## name ## __destroy_element_t)dtor), \
+			    sizeof(type));				      \
 	}								      \
 									      \
 	static inline void						      \
-	vector_of__ ## name ## __free(VECTOR__TYPE(name) *v)		      \
+	vector_of__ ## name ## __free(VECTOR_OF(name) *v)		      \
 	{								      \
 		untyped_vector__free((untyped_vector *)v);		      \
 	}								      \
 									      \
 	__attribute__((__pure__))					      \
 	static inline size_t						      \
-	vector_of__ ## name ## __size(const VECTOR__TYPE(name) *v)	      \
+	vector_of__ ## name ## __size(const VECTOR_OF(name) *v)		      \
 	{								      \
-		return untyped_vector__size((untyped_vector *)v);	      \
+		return untyped_vector__size((const untyped_vector *)v);	      \
 	}								      \
 									      \
 	__attribute__((__pure__))					      \
-	static inline const type *					      \
-	vector_of__ ## name ## __get_const(const VECTOR__TYPE(name) *v, size_t idx) \
+	static inline type const *					      \
+	vector_of__ ## name ## __get_const(const VECTOR_OF(name) *v, size_t idx) \
 	{								      \
 		return untyped_vector__get_const((const untyped_vector *)v, idx); \
 	}								      \
 									      \
 	__attribute__((__pure__))					      \
 	static inline type *						      \
-	vector_of__ ## name ## __get(VECTOR__TYPE(name) *v, size_t idx)	      \
+	vector_of__ ## name ## __get(VECTOR_OF(name) *v, size_t idx)	      \
 	{								      \
 		return untyped_vector__get((untyped_vector *)v, idx);	      \
 	}								      \
 									      \
 	__attribute__((__pure__))					      \
-	static inline const type *					      \
-	vector_of__ ## name ## __back_const(const VECTOR__TYPE(name) *v)      \
+	static inline type const *					      \
+	vector_of__ ## name ## __back_const(const VECTOR_OF(name) *v)	      \
 	{								      \
 		return untyped_vector__back_const((const untyped_vector *)v); \
 	}								      \
 									      \
 	__attribute__((__pure__))					      \
 	static inline type *						      \
-	vector_of__ ## name ## __back(VECTOR__TYPE(name) *v)		      \
+	vector_of__ ## name ## __back(VECTOR_OF(name) *v)		      \
 	{								      \
 		return untyped_vector__back((untyped_vector *)v);	      \
 	}								      \
 									      \
 	static inline void						      \
-	vector_of__ ## name ## __clear(VECTOR__TYPE(name) *v)		      \
+	vector_of__ ## name ## __clear(VECTOR_OF(name) *v)		      \
 	{								      \
 		untyped_vector__clear((untyped_vector *)v);		      \
 	}								      \
 									      \
 	static inline void						      \
-	vector_of__ ## name ## __push_back(VECTOR__TYPE(name) *v, type elem)  \
+	vector_of__ ## name ## __push_back(VECTOR_OF(name) *v, type *elem)    \
 	{								      \
-		untyped_vector__push_back((untyped_vector *)v, &elem);	      \
+		untyped_vector__push_back((untyped_vector *)v, elem);	      \
 	}								      \
 									      \
 	static inline void						      \
-	vector_of__ ## name ## __pop_back(VECTOR__TYPE(name) *v)	      \
+	vector_of__ ## name ## __pop_back(VECTOR_OF(name) *v)		      \
 	{								      \
 		untyped_vector__pop_back((untyped_vector *)v);		      \
 	}
-#define vector__new(name) vector_of__ ## name ## __new
-#define vector__free(name) vector_of__ ## name ## __free
-#define vector__size(name) vector_of__ ## name ## __size
-#define vector__get_const(name) vector_of__ ## name ## __get_const
-#define vector__get(name) vector_of__ ## name ## __get
-#define vector__back_const(name) vector_of__ ## name ## __back_const
-#define vector__back(name) vector_of__ ## name ## __back
-#define vector__clear(name) vector_of__ ## name ## __clear
-#define vector__push_back(name) vector_of__ ## name ## __push_back
-#define vector__pop_back(name) vector_of__ ## name ## __pop_back
+#define vector__new(name)		vector_of__ ## name ## __new
+#define vector__free(name)		vector_of__ ## name ## __free
+#define vector__size(name)		vector_of__ ## name ## __size
+#define vector__get_const(name)		vector_of__ ## name ## __get_const
+#define vector__get(name)		vector_of__ ## name ## __get
+#define vector__back_const(name)	vector_of__ ## name ## __back_const
+#define vector__back(name)		vector_of__ ## name ## __back
+#define vector__clear(name)		vector_of__ ## name ## __clear
+#define vector__push_back(name)		vector_of__ ## name ## __push_back
+#define vector__pop_back(name)		vector_of__ ## name ## __pop_back

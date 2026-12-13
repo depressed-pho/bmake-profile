@@ -26,38 +26,25 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
+#if defined(HAVE_NBCOMPAT_H)
+#  include <nbcompat/config.h>
+#  include <nbcompat/cdefs.h>
+#  include <nbcompat/err.h>
+#else
+#  include <err.h>
+#endif
 #include <fcntl.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
-#include "err.h"
+#include "panic.h"
 #include "record.h"
-#include "str.h"
 
 typedef struct {
 	uint8_t version;
 } file_header;
-
-struct record {
-	record_type type;
-	uint_fast64_t process;
-	uint_fast64_t time;
-	union {
-		struct {
-			char *path;
-		} begin_file;
-		struct {
-			size_t line_no;
-			char *path;
-		} begin_include;
-		struct {
-			size_t line_no;
-			char *var_name;
-			uint_fast64_t duration;
-		} var_assignment;
-	} data;
-};
 
 struct record_reader {
 	char *in_path;
@@ -73,16 +60,16 @@ record_reader *
 record_reader__new(const char *path)
 {
 	FILE *in;
-	if (str_eq(path, "-")) {
+	if (!strcmp(path, "-")) {
 		in = stdin;
 	}
 	else {
 		in = fopen(path, "r");
 		if (!in)
-			die_errno(1, "Can't open `%s'", path);
+			err(1, "Can't open `%s'", path);
 
 		if (flock(fileno(in), LOCK_SH | LOCK_NB) != 0)
-			die_errno(1, "Can't lock `%s'", path);
+			err(1, "Can't lock `%s'", path);
 	}
 
 	record_reader *rr = malloc(sizeof(record_reader));
@@ -94,7 +81,7 @@ record_reader__new(const char *path)
 	case 1:
 		break;
 	default:
-		die(1, "Unknown file version in `%s': %"PRIu8, rr->in_path, hd.version);
+		errx(1, "Unknown file version in `%s': %"PRIu8, rr->in_path, hd.version);
 	}
 	return rr;
 }
@@ -108,6 +95,12 @@ record_reader__free(record_reader *rr)
 	free(rr);
 }
 
+const char*
+record_reader__file_path(const record_reader *rr)
+{
+	return rr->in_path;
+}
+
 record *
 record_reader__next(record_reader *rr)
 {
@@ -119,7 +112,7 @@ record_reader__next(record_reader *rr)
 			return NULL;
 		}
 		else {
-			die_errno(1, "Cannot read file `%s'", rr->in_path);
+			err(1, "Cannot read file `%s'", rr->in_path);
 		}
 	}
 
@@ -145,7 +138,7 @@ record_reader__next(record_reader *rr)
 		r->data.var_assignment.duration = record_reader__read_varuint(rr);
 		break;
 	default:
-		die(1, "Unknown record type in `%s': %d", rr->in_path, type);
+		errx(1, "Unknown record type in `%s': %d", rr->in_path, type);
 	}
 	return r;
 }
@@ -179,7 +172,7 @@ record_reader__read_header(record_reader *rr)
 {
 	file_header hd;
 	if (fscanf(rr->in, "bmake-prof%c", &hd.version) < 1)
-		die(1, "File `%s' does not have a valid header", rr->in_path);
+		errx(1, "File `%s' does not have a valid header", rr->in_path);
 	return hd;
 }
 
@@ -188,7 +181,7 @@ record_reader__read_uint8(record_reader *rr)
 {
 	const int c = getc(rr->in);
 	if (c == EOF)
-		die_errno(1, "Cannot read file `%s'", rr->in_path);
+		err(1, "Cannot read file `%s'", rr->in_path);
 
 	return (uint8_t)c;
 }
@@ -212,7 +205,7 @@ record_reader__read_string(record_reader *rr)
 	size_t len = record_reader__read_varuint(rr);
 	char *str = malloc(len + 1);
 	if (fread(str, len, 1, rr->in) == 0)
-		die_errno(1, "Cannot read file `%s'", rr->in_path);
+		err(1, "Cannot read file `%s'", rr->in_path);
 	return str;
 }
 

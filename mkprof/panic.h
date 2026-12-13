@@ -28,14 +28,14 @@
 
 #pragma once
 
-void set_progname(const char *name);
-const char *get_progname(void);
-
-__attribute__((__noreturn__, __format__(__printf__, 2, 3)))
-void die(int status, const char *fmt, ...);
-
-__attribute__((__noreturn__, __format__(__printf__, 2, 3)))
-void die_errno(int status, const char *fmt, ...);
-
 __attribute__((__noreturn__, __format__(__printf__, 1, 2)))
 void panic(const char *fmt, ...);
+
+/* The passert(e) macro ignores NDEBUG. This is intentional, because its
+ * main intended use is to catch API misuse and not internal logic errors.
+ */
+#define passert(e)							      \
+	if (!(e)) {							      \
+		panic("assertion \"%s\" failed: file \"%s\", line %d, function \"%s\"", \
+		    #e, __FILE__, __LINE__, __func__);			      \
+	}

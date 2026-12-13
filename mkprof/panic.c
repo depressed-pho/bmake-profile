@@ -26,66 +26,19 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include <dlfcn.h>
-#if defined(USE_EXECINFO)
-#  include <execinfo.h>
+#if defined(HAVE_NBCOMPAT_H)
+#  include <nbcompat/config.h>
+#  include <nbcompat/cdefs.h>
+#  include <nbcompat/stdlib.h>
+#else
+#  include <stdlib.h>
 #endif
-#include <errno.h>
+#include <execinfo.h>
 #include <stdarg.h>
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include <unistd.h>
 
-#include "err.h"
-#include "str.h"
-
-static char *progname = NULL;
-
-void
-set_progname(const char *name)
-{
-	progname = strdup(str_basename(name));
-}
-
-const char *
-get_progname(void)
-{
-	return progname;
-}
-
-static void
-err_print_common(const char *fmt, va_list ap)
-{
-	fprintf(stderr, "%s: ", progname);
-	vfprintf(stderr, fmt, ap);
-}
-
-void
-die(int status, const char *fmt, ...)
-{
-	va_list ap;
-
-	va_start(ap, fmt);
-	err_print_common(fmt, ap);
-	va_end(ap);
-	putc('\n', stderr);
-
-	exit(status);
-}
-
-void
-die_errno(int status, const char *fmt, ...)
-{
-	va_list ap;
-
-	va_start(ap, fmt);
-	err_print_common(fmt, ap);
-	va_end(ap);
-	fprintf(stderr, ": %s\n", strerror(errno));
-
-	exit(status);
-}
+#include "panic.h"
 
 void
 panic(const char *fmt, ...)
@@ -93,16 +46,15 @@ panic(const char *fmt, ...)
 	va_list ap;
 
 	va_start(ap, fmt);
-	err_print_common(fmt, ap);
+	fprintf(stderr, "%s: ", getprogname());
+	vfprintf(stderr, fmt, ap);
 	va_end(ap);
 	putc('\n', stderr);
 
-#if defined(USE_EXECINFO)
 	fprintf(stderr, "backtrace:\n");
 	void *buffer[64];
 	size_t n_frames = (size_t)backtrace(buffer, 64);
 	backtrace_symbols_fd(buffer, n_frames, STDERR_FILENO);
-#endif
 
 	abort();
 }

@@ -26,18 +26,23 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
+#if defined(HAVE_NBCOMPAT_H)
+#  include <nbcompat/config.h>
+#  include <nbcompat/cdefs.h>
+#  include <nbcompat/stdlib.h>
+#else
+#  include <stdlib.h>
+#endif
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
-#include "err.h"
 #include "options.h"
 
 static void
 options__usage(void)
 {
-	printf("Usage: %s [OPTIONS...] [FILE]\n", get_progname());
+	printf("Usage: %s [OPTIONS...] [FILE]\n", getprogname());
 	printf("\n");
 	printf("  FILE     read the given file (default: mkprof.out)\n");
 	printf("  -h       print this help\n");
@@ -47,7 +52,6 @@ options__usage(void)
 options *
 options__new(int argc, char *argv[])
 {
-	set_progname(argv[0]);
 	options *opts = calloc(1, sizeof(options));
 
 	int ch;

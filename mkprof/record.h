@@ -30,7 +30,7 @@
 
 #include <stdio.h>
 
-typedef enum {
+typedef enum record_type {
 	RT_BEGIN_FILE = 0x01,
 	RT_END_FILE,
 	RT_BEGIN_INCLUDE,
@@ -38,11 +38,31 @@ typedef enum {
 	RT_VAR_ASSIGNMENT,
 } record_type;
 
-typedef struct record record;
+typedef struct record {
+	record_type type;
+	uint_fast64_t process;
+	uint_fast64_t time;
+	union {
+		struct {
+			char *path;
+		} begin_file;
+		struct {
+			size_t line_no;
+			char *path;
+		} begin_include;
+		struct {
+			size_t line_no;
+			char *var_name;
+			uint_fast64_t duration;
+		} var_assignment;
+	} data;
+} record;
+
 typedef struct record_reader record_reader;
 
 record_reader *record_reader__new(const char *path);
 void record_reader__free(record_reader *rr);
+const char* record_reader__file_path(const record_reader *rr);
 record *record_reader__next(record_reader *rr);
 
 record_type record__get_type(const record *r);

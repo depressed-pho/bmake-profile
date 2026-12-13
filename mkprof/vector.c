@@ -26,27 +26,23 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
+#if defined(HAVE_NBCOMPAT_H)
+#  include <nbcompat/config.h>
+#  include <nbcompat/cdefs.h>
+#  include <nbcompat/param.h>
+#else
+#  include <sys/param.h>
+#endif
 #include <assert.h>
 #include <stdio.h>
 #include <stdbool.h>
 #include <string.h>
 
+#include "panic.h"
 #include "vector.h"
 
-#define verify(cond)							      \
-	if (!(cond)) {							      \
-		fprintf(stderr, "Assertion failed in %s at %s:%d: %s\n",      \
-		    __func__, __FILE__, __LINE__, #cond);		      \
-		abort();						      \
-	}
-
-#define min(a, b)							      \
-	((a) < (b) ? (a) : (b))
-
-#define max(a, b)							      \
-	((a) < (b) ? (b) : (a))
-
-#define VECTOR__INITIAL_CAPACITY 16
+#define VECTOR_INITIAL_CAPACITY 16
+static_assert(VECTOR_INITIAL_CAPACITY > 0);
 
 struct untyped_vector {
 	untyped_vector__destroy_element_t dtor;
@@ -62,7 +58,7 @@ untyped_vector__new(
 	size_t element_size)
 {
 	untyped_vector *v = malloc(sizeof(untyped_vector));
-	verify(v != NULL);
+	passert(v != NULL);
 	v->dtor = destroy_element;
 	v->esize = element_size;
 	v->cap = 0;
@@ -117,9 +113,9 @@ untyped_vector__push_back(untyped_vector *v, void *elem)
 	assert(v);
 	assert(elem);
 	if (v->len >= v->cap) {
-		v->cap = max(v->cap * 2, VECTOR__INITIAL_CAPACITY);
+		v->cap = MAX(v->cap * 2, VECTOR_INITIAL_CAPACITY);
 		v->elems = realloc(v->elems, v->cap * v->esize);
-		verify(v->elems != NULL);
+		passert(v->elems != NULL);
 	}
 	uint8_t *elems = v->elems;
 	memcpy(elems + v->len++ * v->esize, elem, v->esize);
@@ -130,10 +126,10 @@ untyped_vector__pop_back(untyped_vector *v)
 {
 	assert(v);
 	assert(v->len > 0);
-	if (v->len < v->cap / 4 && v->len > VECTOR__INITIAL_CAPACITY) {
-		v->cap = max(v->cap / 2, VECTOR__INITIAL_CAPACITY);
+	if (v->len < v->cap / 4 && v->len > VECTOR_INITIAL_CAPACITY) {
+		v->cap = MAX(v->cap / 2, VECTOR_INITIAL_CAPACITY);
 		v->elems = realloc(v->elems, v->cap * v->esize);
-		verify(v->elems != NULL);
+		passert(v->elems != NULL);
 	}
 	v->len--;
 }

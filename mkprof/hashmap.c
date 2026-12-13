@@ -26,19 +26,29 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
+#if defined(HAVE_NBCOMPAT_H)
+#  include <nbcompat/config.h>
+#  include <nbcompat/cdefs.h>
+#  include <nbcompat/param.h>
+#else
+#  include <sys/param.h>
+#endif
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "hashmap.h"
+#include "panic.h"
 
-#define verify(cond)							      \
-	if (!(cond)) {							      \
-		fprintf(stderr, "Assertion failed in %s at %s:%d: %s\n",      \
-		    __func__, __FILE__, __LINE__, #cond);		      \
-		abort();						      \
-	}
+#if !defined(powerof2)
+/* powerof2() might be missing from <nbcompat/param.h> */
+#  define powerof2(x) ((((x)-1)&(x))==0)
+#endif
+
+#define HASHMAP_INITIAL_CAPACITY 16
+static_assert(
+	HASHMAP_INITIAL_CAPACITY > 0 && powerof2(HASHMAP_INITIAL_CAPACITY));
 
 typedef struct untyped_hashmap_slot {
 	/* The LSB of the hash is repurposed. 0 being an empty slot, and 1
@@ -58,6 +68,7 @@ struct untyped_hashmap {
 	untyped_hashmap__destroy_value_t dval;
 	size_t ksiz;
 	size_t vsiz;
+	size_t hseed;
 	size_t cap; /* invariant: cap is a power of 2 */
 	size_t count;
 	double factor;
@@ -194,7 +205,7 @@ untyped_hashmap__rehash(untyped_hashmap *m, size_t new_cap)
 	m->cap = new_cap;
 	m->count = 0;
 	m->slots = calloc(new_cap, untyped_hashmap__slot_size(m));
-	verify(m->slots);
+	passert(m->slots != NULL);
 	for (size_t i = 0; i < tmp.cap; i++) {
 		untyped_hashmap_slot *s = untyped_hashmap__get_slot(&tmp, i);
 		if (untyped_hashmap_slot__is_occupied(s)) {
@@ -215,19 +226,20 @@ untyped_hashmap__new(
 	untyped_hashmap__destroy_value_t destroy_value,
 	size_t key_size,
 	size_t value_size,
-	size_t initial_capacity,
 	double load_factor)
 {
 	assert(equal_keys);
 	assert(hash_key);
+
 	untyped_hashmap *m = malloc(sizeof(untyped_hashmap));
-	verify(m != NULL);
+	passert(m != NULL);
 	m->eq = equal_keys;
 	m->hasher = hash_key;
 	m->dkey = destroy_key;
 	m->dval = destroy_value;
 	m->ksiz = key_size;
 	m->vsiz = value_size;
+	m->hseed = (size_t)random();
 	m->cap = 0;
 	m->count = 0;
 	m->factor = load_factor;
@@ -255,7 +267,7 @@ untyped_hashmap__find(untyped_hashmap *m, const void *key, size_t* found_pos)
 	if (!m->count)
 		return NULL;
 
-	const size_t hash = m->hasher(key) >> 1;
+	const size_t hash = m->hasher(key, m->hseed) >> 1;
 	const size_t mask = m->cap - 1; /* because it's a power of 2 */
 
 	size_t pos = hash & mask;
@@ -296,7 +308,7 @@ untyped_hashmap__contains(const untyped_hashmap *m, const void *key)
 {
 	assert(m);
 	assert(key);
-	return untyped_hashmap__find(HASHMAP__UNCONST(m), key, NULL) != NULL;
+	return untyped_hashmap__find(__UNCONST(m), key, NULL) != NULL;
 }
 
 void *
@@ -330,9 +342,9 @@ untyped_hashmap__insert(untyped_hashmap *m, void *key, void *value)
 	assert(key);
 	if (!m->cap || untyped_hashmap__get_load(m) >= m->factor) {
 		/* The map is becoming too occupied. Needs to grow. */
-		untyped_hashmap__rehash(m, m->cap * 2);
+		untyped_hashmap__rehash(m, MAX(m->cap * 2, HASHMAP_INITIAL_CAPACITY));
 	}
-	const size_t hash = m->hasher(key) >> 1;
+	const size_t hash = m->hasher(key, m->hseed) >> 1;
 	return untyped_hashmap__insert_impl(m, hash, key, value);
 }
 
@@ -398,16 +410,16 @@ untyped_hashmap__remove(untyped_hashmap *m, const void *key)
 	 * m->factor/4 as the threshold, but there might be a better
 	 * number.
 	 */
-	if (untyped_hashmap__get_load(m) < m->factor / 4) {
-		untyped_hashmap__rehash(m, m->cap / 2);
+	if (untyped_hashmap__get_load(m) < m->factor / 4 && m->count > HASHMAP_INITIAL_CAPACITY) {
+		untyped_hashmap__rehash(m, MAX(m->cap / 2, HASHMAP_INITIAL_CAPACITY));
 		return true;
 	}
 
 	/* The map isn't too vacant yet. But either way we must not leave
-	 * the cleared slot behind, because it will hinder future
-	 * searching. We could leave a deletion marker there, but someone
-	 * found that it was better to shift elements backwards to fill the
-	 * gap. So let's do that instead:
+	 * the cleared slot behind, because it will hinder lookups. We
+	 * could leave a deletion marker there, but someone found that it
+	 * was better to shift elements backwards to fill the gap. So let's
+	 * do that instead:
 	 * https://codecapsule.com/2013/11/17/robin-hood-hashing-backward-shift-deletion/
 	 */
 	const size_t mask = m->cap - 1;

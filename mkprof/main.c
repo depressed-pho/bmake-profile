@@ -26,6 +26,13 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
+#if defined(HAVE_NBCOMPAT_H)
+#  include <nbcompat/config.h>
+#  include <nbcompat/cdefs.h>
+#  include <nbcompat/stdlib.h>
+#else
+#  include <stdlib.h>
+#endif
 #include <unistd.h>
 
 #include "options.h"
@@ -34,6 +41,8 @@
 int
 main(int argc, char *argv[])
 {
+	setprogname(argv[0]);
+
 	options *opts = options__new(argc, argv);
 	statistics *st = statistics__new(
 		record_reader__new(opts->in_file));

@@ -64,6 +64,8 @@ fasthash64(const void *src, size_t len, uint64_t seed)
 		hash *= mult;
 	}
 
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wimplicit-fallthrough"
 	const unsigned char *pos2 = (const unsigned char *)pos;
 	word = 0;
 	switch (len & 7) {
@@ -77,6 +79,7 @@ fasthash64(const void *src, size_t len, uint64_t seed)
 		hash ^= fasthash64__mix(word);
 		hash *= mult;
 	}
+#pragma GCC diagnostic pop
 
 	return fasthash64__mix(hash);
 }
@@ -100,14 +103,14 @@ fasthash32(const void *src, size_t len, uint32_t seed)
 		)((src), (len), (seed))
 
 __attribute__((__pure__))
-static inline int64_t
+static inline uint64_t
 fasthash64_string(const char *str, uint64_t seed)
 {
 	return fasthash(str, strlen(str), seed);
 }
 
 __attribute__((__pure__))
-static inline int32_t
+static inline uint32_t
 fasthash32_string(const char *str, uint32_t seed)
 {
 	return fasthash(str, strlen(str), seed);
