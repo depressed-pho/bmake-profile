@@ -237,7 +237,12 @@ Profile_Init(void)
 	/* Can't just use getpid(2) because it may wrap around. Place it on
 	 * the higher half of the 64 bits and fill the rest with random.
 	 */
-	process = (uint_fast64_t)getpid() << 32 | (uint_fast64_t)random();
+	{
+		const uint_fast64_t pid_mask = ((uint_fast64_t)1 << (sizeof(pid_t) * 8)) - 1;
+		process =
+		    (((uint_fast64_t)getpid() & pid_mask) << 32) |
+		    ((uint_fast64_t)random() & 0xFFFFFFFF);
+	}
 	shouldStop = false;
 	Deque_Init(&writeQ, sizeof(Record));
 	lastAssignment.data.varAssignment.lineNo = 0;

@@ -29,6 +29,7 @@
 #pragma once
 
 #include <stdio.h>
+#include <stdint.h>
 
 typedef enum record_type {
 	RT_BEGIN_FILE = 0x01,
@@ -63,7 +64,4 @@ typedef struct record_reader record_reader;
 record_reader *record_reader__new(const char *path);
 void record_reader__free(record_reader *rr);
 const char* record_reader__file_path(const record_reader *rr);
-record *record_reader__next(record_reader *rr);
-
-record_type record__get_type(const record *r);
-void record__free(record *r);
+const record *record_reader__next(record_reader *rr);

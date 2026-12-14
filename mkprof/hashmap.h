@@ -29,7 +29,9 @@
 #pragma once
 
 /*
- * An implementation of a finite map based on Robin Hood hashing.
+ * An implementation of a finite map based on Robin Hood
+ * hashing. Retrieval, insertion, and removal of key/value pairs are all
+ * amortized O(1).
  */
 
 #if defined(HAVE_NBCOMPAT_H)
@@ -38,6 +40,7 @@
 #else
 #  include <sys/cdefs.h>
 #endif
+#include <assert.h>
 #include <stdbool.h>
 #include <sys/types.h>
 
@@ -46,22 +49,30 @@
 #  define __FPTRCAST(t, f) ((t)(void *)(f))
 #endif
 
+/* The hashmap type is intentionally incomplete. Users must always use it
+ * via a pointer.
+ */
 typedef struct untyped_hashmap untyped_hashmap;
 
 typedef struct {
 	/* It's very very opaque. */
-	void *val1;
-	size_t val2;
+	unsigned char _it[sizeof(void *) + sizeof(size_t)];
 } untyped_hashmap_iterator;
 
 typedef struct {
-	untyped_hashmap_iterator it;
+	/* It's very very opaque. */
+	unsigned char _it[sizeof(void *) + sizeof(size_t)];
 } untyped_hashmap_const_iterator;
 
 #define HASHMAP_DEFAULT_LOAD_FACTOR 0.9
 
 typedef bool (*untyped_hashmap__equal_keys_t)(const void *a, const void *b);
 typedef size_t (*untyped_hashmap__hash_key_t)(const void *key, size_t seed);
+/*
+ * The hashmap stores key/value pairs in-place. Destructors are supposed to
+ * clean-up resources owned by a key or a value, but not free(3)
+ * themselves.
+ */
 typedef void (*untyped_hashmap__destroy_key_t)(void *key);
 typedef void (*untyped_hashmap__destroy_value_t)(void *value);
 
@@ -103,10 +114,11 @@ untyped_hashmap__get_const(const untyped_hashmap *m, const void *key)
 void untyped_hashmap__clear(untyped_hashmap *m);
 
 /* Takes the ownership of the given key and the value. If the key/value
- * pair already exists in the map, it will be destroyed. Returns true iff
- * the key existed.
+ * pair already exists in the map, it will be destroyed. Returns the
+ * address of the inserted value, which is NOT the same as the address of
+ * the supplied value (because it's moved in the map).
  */
-bool untyped_hashmap__insert(untyped_hashmap *m, void *key, void *value);
+void *untyped_hashmap__insert(untyped_hashmap *m, void *key, void *value);
 
 /* Returns true if the given key existed in the map, or false otherwise. */
 bool untyped_hashmap__remove(untyped_hashmap *m, const void *key);
@@ -115,8 +127,13 @@ bool untyped_hashmap__remove(untyped_hashmap *m, const void *key);
  * iterator becomes invalid once the map is mutated. Any further use of it
  * after the invalidation is UB.
  */
-void
-untyped_hashmap__init_iterator(untyped_hashmap *m, untyped_hashmap_iterator *it);
+__attribute__((__pure__))
+untyped_hashmap_iterator
+untyped_hashmap__iterator(untyped_hashmap *m);
+
+__attribute__((__pure__))
+bool
+untyped_hashmap_iterator__is_end(const untyped_hashmap_iterator *it);
 
 __attribute__((__pure__))
 const void *
@@ -126,215 +143,274 @@ __attribute__((__pure__))
 void *
 untyped_hashmap_iterator__value(const untyped_hashmap_iterator *it);
 
-/* Return true if there are more, or false otherwise. */
-bool untyped_hashmap_iterator__next(untyped_hashmap_iterator *it);
+void untyped_hashmap_iterator__next(untyped_hashmap_iterator *it);
 
 /* Like untyped_hashmap__init_iterator but it doesn't allow value
  * mutation.
  */
-static inline void
-untyped_hashmap__init_const_iterator(
-	const untyped_hashmap *m, untyped_hashmap_const_iterator *it)
+__attribute__((__pure__))
+static inline untyped_hashmap_const_iterator
+untyped_hashmap__const_iterator(const untyped_hashmap *m)
 {
-	untyped_hashmap__init_iterator(__UNCONST(m), &it->it);
+	const untyped_hashmap_iterator it = untyped_hashmap__iterator(__UNCONST(m));
+	untyped_hashmap_const_iterator cit;
+	static_assert(sizeof(it) == sizeof(cit));
+	memcpy(&cit, &it, sizeof(it));
+	return cit;
+}
+
+__attribute__((__pure__))
+static inline bool
+untyped_hashmap_const_iterator__is_end(const untyped_hashmap_const_iterator *it)
+{
+	return untyped_hashmap_iterator__is_end((const untyped_hashmap_iterator *)it);
 }
 
 __attribute__((__pure__))
 static inline const void *
 untyped_hashmap_const_iterator__key(const untyped_hashmap_const_iterator *it)
 {
-	return untyped_hashmap_iterator__key(&it->it);
+	return untyped_hashmap_iterator__key((const untyped_hashmap_iterator *)it);
 }
 
 __attribute__((__pure__))
 static inline const void *
 untyped_hashmap_const_iterator__value(const untyped_hashmap_const_iterator *it)
 {
-	return untyped_hashmap_iterator__value(&it->it);
+	return untyped_hashmap_iterator__value((const untyped_hashmap_iterator *)it);
 }
 
-static inline bool
+static inline void
 untyped_hashmap_const_iterator__next(untyped_hashmap_const_iterator *it)
 {
-	return untyped_hashmap_iterator__next(&it->it);
+	untyped_hashmap_iterator__next((untyped_hashmap_iterator *)it);
 }
 
 /*
  * Typed hashmaps
  */
-#define HASHMAP_OF(name)		struct hashmap_of__ ## name
-#define HASHMAP_ITERATOR_OF(name)	struct hashmap_iterator_of__ ## name
-#define HASHMAP_CONST_ITERATOR_OF(name)	struct hashmap_const_iterator_of__ ## name
+#define HASHMAP_OF(name)		struct hashmap_of_ ## name
+#define HASHMAP_ITERATOR_OF(name)	struct hashmap_iterator_of_ ## name
+#define HASHMAP_CONST_ITERATOR_OF(name)	struct hashmap_const_iterator_of_ ## name
+#define HASHMAP_KEY_OF(name)		hashmap_of_ ## name ## __key_t
+#define HASHMAP_VALUE_OF(name)		hashmap_of_ ## name ## __value_t
 #define HASHMAP_DEFINE(							      \
 	name, key_type, value_type,					      \
 	equal_keys, hash_key, destroy_key, destroy_value)		      \
+									      \
 	HASHMAP_OF(name);						      \
-	HASHMAP_ITERATOR_OF(name);					      \
-	HASHMAP_CONST_ITERATOR_OF(name);				      \
-	typedef bool (*hashmap_of__ ## name ## __equal_keys_t)(key_type const *a, key_type const *b); \
-	typedef size_t (*hashmap_of__ ## name ## __hash_key_t)(key_type const *key, size_t seed); \
-	typedef void (*hashmap_of__ ## name ## __destroy_key_t)(key_type *key);	\
-	typedef void (*hashmap_of__ ## name ## __destroy_value_t)(value_type *value); \
+	HASHMAP_ITERATOR_OF(name) {					      \
+		untyped_hashmap_iterator _it;				      \
+	};								      \
+	HASHMAP_CONST_ITERATOR_OF(name) {				      \
+		untyped_hashmap_const_iterator _it;			      \
+	};								      \
+	typedef key_type hashmap_of_ ## name ## __key_t;		      \
+	typedef value_type hashmap_of_ ## name ## __value_t;		      \
+	typedef bool (*hashmap_of_ ## name ## __equal_keys_t)(const __typeof__(key_type) *a, const __typeof__(key_type) *b); \
+	typedef size_t (*hashmap_of_ ## name ## __hash_key_t)(const __typeof__(key_type) *key, size_t seed); \
+	typedef void (*hashmap_of_ ## name ## __destroy_key_t)(__typeof__(key_type) *key); \
+	typedef void (*hashmap_of_ ## name ## __destroy_value_t)(__typeof__(value_type) *value); \
 									      \
 	__attribute__((__warn_unused_result__))				      \
 	static inline HASHMAP_OF(name) *				      \
-	hashmap_of__ ## name ## __new(double load_factor)		      \
+	hashmap_of_ ## name ## __new(double load_factor)		      \
 	{								      \
+		hashmap_of_ ## name ## __equal_keys_t eq = equal_keys;	      \
+		hashmap_of_ ## name ## __hash_key_t hasher = hash_key;	      \
+		hashmap_of_ ## name ## __destroy_key_t dkey = destroy_key;    \
+		hashmap_of_ ## name ## __destroy_value_t dval = destroy_value; \
 		return (HASHMAP_OF(name) *)				      \
 		    untyped_hashmap__new(				      \
-			    __FPTRCAST(untyped_hashmap__equal_keys_t, (hashmap_of__ ## name ## __equal_keys_t)equal_keys), \
-			    __FPTRCAST(untyped_hashmap__hash_key_t, (hashmap_of__ ## name ## __hash_key_t)hash_key), \
-			    __FPTRCAST(untyped_hashmap__destroy_key_t, (hashmap_of__ ## name ## __destroy_key_t)destroy_key), \
-			    __FPTRCAST(untyped_hashmap__destroy_value_t, (hashmap_of__ ## name ## __destroy_value_t)destroy_value), \
+			    __FPTRCAST(untyped_hashmap__equal_keys_t, eq),    \
+			    __FPTRCAST(untyped_hashmap__hash_key_t, hasher),  \
+			    __FPTRCAST(untyped_hashmap__destroy_key_t, dkey), \
+			    __FPTRCAST(untyped_hashmap__destroy_value_t, dval), \
 			    sizeof(key_type),				      \
 			    sizeof(value_type),				      \
 			    load_factor);				      \
 	}								      \
 									      \
 	static inline void						      \
-	hashmap_of__ ## name ## __free(HASHMAP_OF(name) *m)		      \
+	hashmap_of_ ## name ## __free(HASHMAP_OF(name) *m)		      \
 	{								      \
 		untyped_hashmap__free((untyped_hashmap *)m);		      \
 	}								      \
 									      \
 	__attribute__((__pure__))					      \
 	static inline size_t						      \
-	hashmap_of__ ## name ## __size(const HASHMAP_OF(name) *m)	      \
+	hashmap_of_ ## name ## __size(const HASHMAP_OF(name) *m)	      \
 	{								      \
 		return untyped_hashmap__size((const untyped_hashmap *)m);     \
 	}								      \
 									      \
 	__attribute__((__pure__))					      \
 	static inline bool						      \
-	hashmap_of__ ## name ## __contains(const HASHMAP_OF(name) *m, key_type const *key) \
+	hashmap_of_ ## name ## __contains(const HASHMAP_OF(name) *m, const __typeof__(key_type) *key) \
 	{								      \
 		return untyped_hashmap__contains((const untyped_hashmap *)m, key); \
 	}								      \
 									      \
 	__attribute__((__pure__))					      \
-	static inline value_type *					      \
-	hashmap_of__ ## name ## __get(HASHMAP_OF(name) *m, key_type const *key)	\
+	static inline __typeof__(value_type) *				      \
+	hashmap_of_ ## name ## __get(HASHMAP_OF(name) *m, const __typeof__(key_type) *key) \
 	{								      \
 		return untyped_hashmap__get((untyped_hashmap *)m, key);	      \
 	}								      \
 									      \
 	__attribute__((__pure__))					      \
-	static inline value_type const *				      \
-	hashmap_of__ ## name ## __get_const(const HASHMAP_OF(name) *m, key_type const *key) \
+	static inline const __typeof__(value_type) *			      \
+	hashmap_of_ ## name ## __get_const(const HASHMAP_OF(name) *m, const __typeof__(key_type) *key) \
 	{								      \
 		return untyped_hashmap__get_const((const untyped_hashmap *)m, key); \
 	}								      \
 									      \
 	static inline void						      \
-	hashmap_of__ ## name ## __clear(HASHMAP_OF(name) *m)		      \
+	hashmap_of_ ## name ## __clear(HASHMAP_OF(name) *m)		      \
 	{								      \
 		untyped_hashmap__clear((untyped_hashmap *)m);		      \
 	}								      \
 									      \
-	static inline bool						      \
-	hashmap_of__ ## name ## __insert(HASHMAP_OF(name) *m, key_type *key, value_type *value)	\
+	static inline __typeof__(value_type) *				      \
+	hashmap_of_ ## name ## __insert(HASHMAP_OF(name) *m, __typeof__(key_type) *key, __typeof__(value_type) *value)	\
 	{								      \
 		return untyped_hashmap__insert((untyped_hashmap *)m, key, value); \
 	}								      \
 									      \
 	static inline bool						      \
-	hashmap_of__ ## name ## __remove(HASHMAP_OF(name) *m, key_type const *key) \
+	hashmap_of_ ## name ## __remove(HASHMAP_OF(name) *m, const __typeof__(key_type) *key) \
 	{								      \
 		return untyped_hashmap__remove((untyped_hashmap *)m, key);    \
 	}								      \
 									      \
-	static inline void						      \
-	hashmap_of__ ## name ## __init_iterator(HASHMAP_OF(name) *m, HASHMAP_ITERATOR_OF(name) *it) \
+	static inline HASHMAP_ITERATOR_OF(name)				      \
+	hashmap_of_ ## name ## __iterator(HASHMAP_OF(name) *m)		      \
 	{								      \
-		untyped_hashmap__init_iterator((untyped_hashmap *)m, (untyped_hashmap_iterator *)it); \
+		return (HASHMAP_ITERATOR_OF(name)) {			      \
+			._it = untyped_hashmap__iterator((untyped_hashmap *)m) \
+		};							      \
 	}								      \
 									      \
 	__attribute__((__pure__))					      \
-	static inline key_type const *					      \
-	hashmap_iterator_of__ ## name ## __key(const HASHMAP_ITERATOR_OF(name) *it) \
-	{								      \
-		return untyped_hashmap_iterator__key((const untyped_hashmap_iterator *)it); \
-	}								      \
-									      \
-	__attribute__((__pure__))					      \
-	static inline value_type *					      \
-	hashmap_iterator_of__ ## name ## __value(const HASHMAP_ITERATOR_OF(name) *it) \
-	{								      \
-		return untyped_hashmap_iterator__value((const untyped_hashmap_iterator *)it); \
-	}								      \
-									      \
 	static inline bool						      \
-	hashmap_iterator_of__ ## name ## __next(HASHMAP_ITERATOR_OF(name) *it) \
+	hashmap_iterator_of_ ## name ## __is_end(const HASHMAP_ITERATOR_OF(name) *it) \
 	{								      \
-		return untyped_hashmap_iterator__next((untyped_hashmap_iterator *)it); \
+		return untyped_hashmap_iterator__is_end(&it->_it);	      \
+	}								      \
+									      \
+	__attribute__((__pure__))					      \
+	static inline const __typeof__(key_type) *			      \
+	hashmap_iterator_of_ ## name ## __key(const HASHMAP_ITERATOR_OF(name) *it) \
+	{								      \
+		return untyped_hashmap_iterator__key(&it->_it);		      \
+	}								      \
+									      \
+	__attribute__((__pure__))					      \
+	static inline __typeof__(value_type) *				      \
+	hashmap_iterator_of_ ## name ## __value(const HASHMAP_ITERATOR_OF(name) *it) \
+	{								      \
+		return untyped_hashmap_iterator__value(&it->_it);	      \
 	}								      \
 									      \
 	static inline void						      \
-	hashmap_of_ ## name ## __init_const_iterator(			      \
-		const HASHMAP_OF(name) *m, HASHMAP_CONST_ITERATOR_OF(name) *it)	\
+	hashmap_iterator_of_ ## name ## __next(HASHMAP_ITERATOR_OF(name) *it) \
 	{								      \
-		untyped_hashmap__init_const_iterator(			      \
-			(const untyped_hashmap *)m, (untyped_hashmap_const_iterator *)it); \
+		untyped_hashmap_iterator__next(&it->_it);		      \
+	}								      \
+									      \
+	static inline HASHMAP_CONST_ITERATOR_OF(name)			      \
+	hashmap_of_ ## name ## __const_iterator(const HASHMAP_OF(name) *m)    \
+	{								      \
+		return (HASHMAP_CONST_ITERATOR_OF(name)) {		      \
+			._it = untyped_hashmap__const_iterator((const untyped_hashmap *)m) \
+		};							      \
 	}								      \
 									      \
 	__attribute__((__pure__))					      \
-	static inline key_type const *					      \
-	hashmap_const_iterator_of__ ## name ## __key(			      \
-		const HASHMAP_CONST_ITERATOR_OF(name) *it)		      \
-	{								      \
-		return untyped_hashmap_const_iterator__key(		      \
-			(const untyped_hashmap_const_iterator *)it);	      \
-	}								      \
-									      \
-	__attribute__((__pure__))					      \
-	static inline value_type const *				      \
-	hashmap_const_iterator_of__ ## name ## __value(			      \
-		const HASHMAP_CONST_ITERATOR_OF(name) *it)		      \
-	{								      \
-		return untyped_hashmap_const_iterator__value(		      \
-			(const untyped_hashmap_const_iterator *)it);	      \
-	}								      \
-									      \
 	static inline bool						      \
-	hashmap_const_iterator_of__ ## name ## __next(HASHMAP_CONST_ITERATOR_OF(name) *it) \
+	hashmap_const_iterator_of_ ## name ## __is_end(const HASHMAP_CONST_ITERATOR_OF(name) *it) \
 	{								      \
-		return untyped_hashmap_const_iterator__next((untyped_hashmap_const_iterator *)it); \
+		return untyped_hashmap_const_iterator__is_end(&it->_it);      \
+	}								      \
+									      \
+	__attribute__((__pure__))					      \
+	static inline const __typeof__(key_type) *					      \
+	hashmap_const_iterator_of_ ## name ## __key(const HASHMAP_CONST_ITERATOR_OF(name) *it) \
+	{								      \
+		return untyped_hashmap_const_iterator__key(&it->_it);	      \
+	}								      \
+									      \
+	__attribute__((__pure__))					      \
+	static inline const __typeof__(value_type) *				      \
+	hashmap_const_iterator_of_ ## name ## __value(const HASHMAP_CONST_ITERATOR_OF(name) *it) \
+	{								      \
+		return untyped_hashmap_const_iterator__value(&it->_it);	      \
+	}								      \
+									      \
+	static inline void						      \
+	hashmap_const_iterator_of_ ## name ## __next(HASHMAP_CONST_ITERATOR_OF(name) *it) \
+	{								      \
+		untyped_hashmap_const_iterator__next(&it->_it);		      \
 	}
-#define hashmap__new(name)			hashmap_of__ ## name ## __new
-#define hashmap__free(name)			hashmap_of__ ## name ## __free
-#define hashmap__size(name)			hashmap_of__ ## name ## __size
-#define hashmap__contains(name)			hashmap_of__ ## name ## __contains
-#define hashmap__get(name)			hashmap_of__ ## name ## __get
-#define hashmap__get_const(name)		hashmap_of__ ## name ## __get_const
-#define hashmap__clear(name)			hashmap_of__ ## name ## __clear
-#define hashmap__insert(name)			hashmap_of__ ## name ## __insert
-#define hashmap__remove(name)			hashmap_of__ ## name ## __remove
-#define hashmap__init_iterator(name)		hashmap_of__ ## name ## __init_iterator
-#define hashmap_iterator__key(name)		hashmap_iterator_of__ ## name ## __key
-#define hashmap_iterator__value(name)		hashmap_iterator_of__ ## name ## __value
-#define hashmap_iterator__next(name)		hashmap_iterator_of__ ## name ## __next
-#define hashmap__init_const_iterator(name)	hashmap_of__ ## name ## __init_const_iterator
-#define hashmap_const_iterator__key(name)	hashmap_const_iterator_of__ ## name ## __key
-#define hashmap_const_iterator__value(name)	hashmap_const_iterator_of__ ## name ## __value
-#define hashmap_const_iterator__next(name)	hashmap_const_iterator_of__ ## name ## __next
+#define hashmap__new(name)			hashmap_of_ ## name ## __new
+#define hashmap__free(name)			hashmap_of_ ## name ## __free
+#define hashmap__size(name)			hashmap_of_ ## name ## __size
+#define hashmap__contains(name)			hashmap_of_ ## name ## __contains
+#define hashmap__get(name)			hashmap_of_ ## name ## __get
+#define hashmap__get_const(name)		hashmap_of_ ## name ## __get_const
+#define hashmap__clear(name)			hashmap_of_ ## name ## __clear
+#define hashmap__insert(name)			hashmap_of_ ## name ## __insert
+#define hashmap__remove(name)			hashmap_of_ ## name ## __remove
+#define hashmap__iterator(name)			hashmap_of_ ## name ## __iterator
+#define hashmap_iterator__is_end(name)		hashmap_iterator_of_ ## name ## __is_end
+#define hashmap_iterator__key(name)		hashmap_iterator_of_ ## name ## __key
+#define hashmap_iterator__value(name)		hashmap_iterator_of_ ## name ## __value
+#define hashmap_iterator__next(name)		hashmap_iterator_of_ ## name ## __next
+#define hashmap__const_iterator(name)		hashmap_of_ ## name ## __const_iterator
+#define hashmap_const_iterator__is_end(name)	hashmap_const_iterator_of_ ## name ## __is_end
+#define hashmap_const_iterator__key(name)	hashmap_const_iterator_of_ ## name ## __key
+#define hashmap_const_iterator__value(name)	hashmap_const_iterator_of_ ## name ## __value
+#define hashmap_const_iterator__next(name)	hashmap_const_iterator_of_ ## name ## __next
 
 /*
  * Utility functions
  */
 #include <string.h>
-
 #include "fasthash.h"
 
+/* string keys */
 __attribute__((__pure__))
 static inline bool
-hashmap__string_equal(const char **a, const char **b)
+hashmap__string_equal(const __typeof__(char *) *a, const __typeof__(char *) *b)
 {
 	return !strcmp(*a, *b);
 }
-
 __attribute__((__pure__))
 static inline size_t
-hashmap__string_hash(const char **str, size_t seed)
+hashmap__string_hash(const __typeof__(char *) *str, size_t seed)
 {
 	return fasthash(*str, strlen(*str), seed);
+}
+static inline void
+hashmap__string_destroy(__typeof__(char *) *str)
+{
+	free(*str);
+}
+
+/* uint_fast64_t keys */
+__attribute__((__pure__))
+static inline bool
+hashmap__uint_fast64_equal(const uint_fast64_t *a, const uint_fast64_t *b)
+{
+	return *a == *b;
+}
+__attribute__((__pure__))
+static inline size_t
+hashmap__uint_fast64_hash(const uint_fast64_t *n, size_t seed)
+{
+	return fasthash(n, sizeof(*n), seed);
+}
+static inline void
+hashmap__uint_fast64_destroy(uint_fast64_t *)
+{
 }

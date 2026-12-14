@@ -35,6 +35,7 @@
 #endif
 #include <fcntl.h>
 #include <inttypes.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,8 +50,11 @@ typedef struct {
 struct record_reader {
 	char *in_path;
 	FILE *in;
+	bool last_rec_valid;
+	record last_rec;
 };
 
+static void record__destroy(record *r);
 static file_header record_reader__read_header(record_reader *rr);
 static uint8_t record_reader__read_uint8(record_reader *rr);
 static uint_fast64_t record_reader__read_varuint(record_reader *rr);
@@ -75,6 +79,7 @@ record_reader__new(const char *path)
 	record_reader *rr = malloc(sizeof(record_reader));
 	rr->in_path = strdup(path);
 	rr->in = in;
+	rr->last_rec_valid = false;
 
 	const file_header hd = record_reader__read_header(rr);
 	switch (hd.version) {
@@ -92,6 +97,8 @@ record_reader__free(record_reader *rr)
 	free(rr->in_path);
 	if (rr->in)
 		fclose(rr->in);
+	if (rr->last_rec_valid)
+		record__destroy(&rr->last_rec);
 	free(rr);
 }
 
@@ -101,7 +108,7 @@ record_reader__file_path(const record_reader *rr)
 	return rr->in_path;
 }
 
-record *
+const record *
 record_reader__next(record_reader *rr)
 {
 	const int type = getc(rr->in);
@@ -116,7 +123,10 @@ record_reader__next(record_reader *rr)
 		}
 	}
 
-	record *r = malloc(sizeof(record));
+	if (rr->last_rec_valid)
+		record__destroy(&rr->last_rec);
+
+	record *r = &rr->last_rec;
 	r->type = (uint8_t)type;
 	r->process = record_reader__read_varuint(rr);
 	r->time = record_reader__read_varuint(rr);
@@ -140,11 +150,13 @@ record_reader__next(record_reader *rr)
 	default:
 		errx(1, "Unknown record type in `%s': %d", rr->in_path, type);
 	}
+
+	rr->last_rec_valid = true;
 	return r;
 }
 
-void
-record__free(record *r)
+static void
+record__destroy(record *r)
 {
 	switch (r->type)
 	{
@@ -164,7 +176,6 @@ record__free(record *r)
 	default:
 		panic("Unknown record type: %d", r->type);
 	}
-	free(r);
 }
 
 static file_header
@@ -192,7 +203,7 @@ record_reader__read_varuint(record_reader *rr)
 	uint_fast64_t n = 0;
 	for (int i = 0;; i += 7) {
 		const uint8_t o = record_reader__read_uint8(rr);
-		n |= (o & 0x7F) << i;
+		n |= (uint_fast64_t)(o & 0x7F) << i;
 		if ((o & 0x80) == 0)
 			break;
 	}
@@ -206,11 +217,6 @@ record_reader__read_string(record_reader *rr)
 	char *str = malloc(len + 1);
 	if (fread(str, len, 1, rr->in) == 0)
 		err(1, "Cannot read file `%s'", rr->in_path);
+	str[len] = '\0';
 	return str;
-}
-
-record_type
-record__get_type(const record *r)
-{
-	return r->type;
 }

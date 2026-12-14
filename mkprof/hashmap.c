@@ -194,7 +194,7 @@ untyped_hashmap__get_load(const untyped_hashmap *m)
 	return (double)m->count / (double)m->cap;
 }
 
-static bool
+static void *
 untyped_hashmap__insert_impl(untyped_hashmap *m, size_t hash, void *key, void *value);
 
 static void
@@ -335,7 +335,7 @@ void untyped_hashmap__clear(untyped_hashmap *m)
 	m->slots = NULL;
 }
 
-bool
+void *
 untyped_hashmap__insert(untyped_hashmap *m, void *key, void *value)
 {
 	assert(m);
@@ -348,7 +348,7 @@ untyped_hashmap__insert(untyped_hashmap *m, void *key, void *value)
 	return untyped_hashmap__insert_impl(m, hash, key, value);
 }
 
-static bool
+static void *
 untyped_hashmap__insert_impl(untyped_hashmap *m, size_t hash, void *key, void *value)
 {
 	const size_t mask = m->cap - 1; /* because it's a power of 2 */
@@ -364,7 +364,7 @@ untyped_hashmap__insert_impl(untyped_hashmap *m, size_t hash, void *key, void *v
 			 */
 			untyped_hashmap__occupy_slot(m, s, hash, dib, key, value);
 			m->count++;
-			return false;
+			return untyped_hashmap__slot_value(m, s);
 		}
 		else if (dib > untyped_hashmap_slot__get_dib(s)) {
 			/* Found an occupied slot but it's richer than us,
@@ -381,7 +381,7 @@ untyped_hashmap__insert_impl(untyped_hashmap *m, size_t hash, void *key, void *v
 			 */
 			untyped_hashmap__occupy_slot(m, s, hash, dib, key, value);
 			m->count++;
-			return true;
+			return untyped_hashmap__slot_value(m, s);
 		}
 
 		pos = (pos + 1) & mask;
@@ -453,32 +453,81 @@ untyped_hashmap__remove(untyped_hashmap *m, const void *key)
 	return true;
 }
 
-void
-untyped_hashmap__init_iterator(untyped_hashmap *m, untyped_hashmap_iterator *it)
+static inline
+untyped_hashmap **
+untyped_hashmap_iterator__map(untyped_hashmap_iterator *it)
+{
+	return (untyped_hashmap **)&it->_it[0];
+}
+
+static inline
+const __typeof__(untyped_hashmap *) *
+untyped_hashmap_iterator__map_const(const untyped_hashmap_iterator *it)
+{
+	return (const __typeof__(untyped_hashmap *) *)
+	    untyped_hashmap_iterator__map(__UNCONST(it));
+}
+
+static inline
+size_t *
+untyped_hashmap_iterator__slot_idx(untyped_hashmap_iterator *it)
+{
+	return (size_t *)&it->_it[sizeof(untyped_hashmap *)];
+}
+
+static inline
+const size_t *
+untyped_hashmap_iterator__slot_idx_const(const untyped_hashmap_iterator *it)
+{
+	return (const size_t *)untyped_hashmap_iterator__slot_idx(__UNCONST(it));
+}
+
+untyped_hashmap_iterator
+untyped_hashmap__iterator(untyped_hashmap *m)
 {
 	assert(m);
-	it->val1 = m;
+
+	untyped_hashmap_iterator it;
+	untyped_hashmap **_m = untyped_hashmap_iterator__map(&it);
+	size_t *_idx = untyped_hashmap_iterator__slot_idx(&it);
+	*_m = m;
+
 	for (size_t i = 0; i < m->cap; i++) {
 		untyped_hashmap_slot *s = untyped_hashmap__get_slot(m, i);
 		if (untyped_hashmap_slot__is_occupied(s)) {
 			/* It's in fact a pointer to the map and the slot
 			 * index!
 			 */
-			it->val2 = i;
-			return;
+			*_idx = i;
+			return it;
 		}
 	}
+
 	/* The map is empty. The iterator points at an out-of-bounds place.
 	 */
-	it->val2 = m->cap;
+	*_idx = m->cap;
+	return it;
+}
+
+bool
+untyped_hashmap_iterator__is_end(const untyped_hashmap_iterator *it)
+{
+	assert(it);
+	untyped_hashmap *m = *untyped_hashmap_iterator__map_const(it);
+	size_t idx = *untyped_hashmap_iterator__slot_idx_const(it);
+	return idx >= m->cap;
 }
 
 const void *
 untyped_hashmap_iterator__key(const untyped_hashmap_iterator *it)
 {
 	assert(it);
-	untyped_hashmap *m = it->val1;
-	untyped_hashmap_slot *s = untyped_hashmap__get_slot(m, it->val2);
+
+	untyped_hashmap *m = *untyped_hashmap_iterator__map_const(it);
+	size_t idx = *untyped_hashmap_iterator__slot_idx_const(it);
+	assert(idx < m->cap);
+
+	untyped_hashmap_slot *s = untyped_hashmap__get_slot(m, idx);
 	assert(untyped_hashmap_slot__is_occupied(s));
 
 	return untyped_hashmap__slot_key(m, s);
@@ -488,26 +537,32 @@ void *
 untyped_hashmap_iterator__value(const untyped_hashmap_iterator *it)
 {
 	assert(it);
-	untyped_hashmap *m = it->val1;
-	untyped_hashmap_slot *s = untyped_hashmap__get_slot(m, it->val2);
+
+	untyped_hashmap *m = *untyped_hashmap_iterator__map_const(it);
+	size_t idx = *untyped_hashmap_iterator__slot_idx_const(it);
+	assert(idx < m->cap);
+
+	untyped_hashmap_slot *s = untyped_hashmap__get_slot(m, idx);
 	assert(untyped_hashmap_slot__is_occupied(s));
 
 	return untyped_hashmap__slot_value(m, s);
 }
 
-bool
+void
 untyped_hashmap_iterator__next(untyped_hashmap_iterator *it)
 {
 	assert(it);
-	untyped_hashmap *m = it->val1;
+	untyped_hashmap *m = *untyped_hashmap_iterator__map(it);
+	size_t *_idx = untyped_hashmap_iterator__slot_idx(it);
 
-	for (size_t i = it->val2 + 1; i < m->cap; i++) {
+	for (size_t i = *_idx + 1; i < m->cap; i++) {
 		untyped_hashmap_slot *s = untyped_hashmap__get_slot(m, i);
 		if (untyped_hashmap_slot__is_occupied(s)) {
-			it->val2 = i;
-			return true;
+			*_idx = i;
+			return;
 		}
 	}
-	it->val2 = m->cap;
-	return false;
+
+	*_idx = m->cap;
+	return;
 }
