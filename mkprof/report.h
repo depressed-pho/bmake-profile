@@ -28,11 +28,11 @@
 
 #pragma once
 
-#include "record.h"
+typedef struct report report;
 
-typedef struct statistics statistics;
-
-/* Consumes the record reader. Don't free it afterwards. */
-statistics *statistics__new(record_reader* rr);
-
-void statistics__free(statistics *st);
+report *report__new(void);
+void report__free(report *rep);
+void report__add_makefile(
+	report *rep, const char *path,
+	size_t num_loaded, double incl_load_time, double excl_load_time);
+void report__output(const report *rep, const char *path);

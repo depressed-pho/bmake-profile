@@ -35,8 +35,8 @@
 #endif
 #include <unistd.h>
 
+#include "analyzer.h"
 #include "options.h"
-#include "statistics.h"
 
 int
 main(int argc, char *argv[])
@@ -44,10 +44,18 @@ main(int argc, char *argv[])
 	setprogname(argv[0]);
 
 	options *opts = options__new(argc, argv);
-	statistics *st = statistics__new(
-		record_reader__new(opts->in_file));
+	analyzer *ar = analyzer__new();
 
-	statistics__free(st);
+	record_reader *rr = record_reader__new(opts->in_file);
+	const record* r;
+	while ((r = record_reader__next(rr)) != NULL) {
+		analyzer__feed(ar, r);
+	}
+	record_reader__free(rr);
+
+	report__output(analyzer__report(ar), opts->out_file);
+
+	analyzer__free(ar);
 	options__free(opts);
 	return 0;
 }

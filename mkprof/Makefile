@@ -1,12 +1,13 @@
 #	$NetBSD$
 
 PROG=	mkprof
-SRCS+=	statistics.c
+SRCS+=	analyzer.c
 SRCS+=	hashmap.c
 SRCS+=	main.c
 SRCS+=	options.c
 SRCS+=	panic.c
 SRCS+=	record.c
+SRCS+=	report.c
 SRCS+=	vector.c
 WARNS=	6
 

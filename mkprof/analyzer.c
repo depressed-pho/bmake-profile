@@ -37,10 +37,10 @@
 #include <stdlib.h>
 #include <sys/types.h>
 
+#include "analyzer.h"
 #include "fasthash.h"
 #include "hashmap.h"
 #include "panic.h"
-#include "statistics.h"
 #include "vector.h"
 
 static pid_t
@@ -86,40 +86,53 @@ HASHMAP_DEFINE(
 	&hashmap__string_destroy,
 	&makefile_stats__destroy);
 
-struct statistics {
-	char *in_file;
+struct analyzer {
 	HASHMAP_OF(contexts) *contexts;
 	HASHMAP_OF(mstats) *mstats;
+	report *rep;
 };
-static void statistics__got_begin_file(statistics *st, const record *r);
-static void statistics__got_end_file(statistics *st, const record *r);
+static void analyzer__got_begin_file(analyzer *ar, const record *r);
+static void analyzer__got_end_file(analyzer *ar, const record *r);
 
-statistics *statistics__new(record_reader* rr)
+analyzer *analyzer__new(void)
 {
-	statistics *st = malloc(sizeof(*st));
-	st->in_file = strdup(record_reader__file_path(rr));
-	passert(st->in_file != NULL);
-	st->contexts = hashmap__new(contexts)(HASHMAP_DEFAULT_LOAD_FACTOR);
-	st->mstats = hashmap__new(mstats)(HASHMAP_DEFAULT_LOAD_FACTOR);
+	analyzer *ar = malloc(sizeof(*ar));
+	passert(ar != NULL);
+	ar->contexts = hashmap__new(contexts)(HASHMAP_DEFAULT_LOAD_FACTOR);
+	ar->mstats = hashmap__new(mstats)(HASHMAP_DEFAULT_LOAD_FACTOR);
+	ar->rep = report__new();
+	return ar;
+}
 
-	const record* r;
-	while ((r = record_reader__next(rr)) != NULL) {
-		switch (r->type) {
-		case RT_BEGIN_FILE:
-			statistics__got_begin_file(st, r);
-			break;
-		case RT_END_FILE:
-			statistics__got_end_file(st, r);
-			break;
-		default:
-			//panic("Unknown record type: %d", record__get_type(r));
-		}
+void analyzer__free(analyzer *ar)
+{
+	hashmap__free(contexts)(ar->contexts);
+	hashmap__free(mstats)(ar->mstats);
+	free(ar);
+}
+
+void
+analyzer__feed(analyzer *ar, const record *r)
+{
+	switch (r->type) {
+	case RT_BEGIN_FILE:
+		analyzer__got_begin_file(ar, r);
+		break;
+	case RT_END_FILE:
+		analyzer__got_end_file(ar, r);
+		break;
+	default:
+		//panic("Unknown record type: %d", record__get_type(r));
 	}
+}
 
+const report *
+analyzer__report(const analyzer *ar)
+{
 	/* Verify that every per-process context is concluded at this
 	 * point, otherwise the input is truncated.
 	 */
-	for (HASHMAP_CONST_ITERATOR_OF(contexts) it = hashmap__const_iterator(contexts)(st->contexts);
+	for (HASHMAP_CONST_ITERATOR_OF(contexts) it = hashmap__const_iterator(contexts)(ar->contexts);
 	     !hashmap_const_iterator__is_end(contexts)(&it);
 	     hashmap_const_iterator__next(contexts)(&it)) {
 		const proc_ctx *ctx = hashmap_const_iterator__value(contexts)(&it);
@@ -129,21 +142,25 @@ statistics *statistics__new(record_reader* rr)
 			 * type with no specific width, which means we can
 			 * safely cast it to intmax_t.
 			 */
-			errx(1, "Unpaired RT_BEGIN_FILE for pid %"PRIdMAX" in `%s': possibly a truncated file",
-			    (intmax_t)pid_of(process), st->in_file);
+			errx(1, "Unpaired RT_BEGIN_FILE for pid %"PRIdMAX": possibly a truncated file",
+			    (intmax_t)pid_of(process));
 		}
 	}
 
-	record_reader__free(rr);
-	return st;
-}
+	for (HASHMAP_CONST_ITERATOR_OF(mstats) it = hashmap__const_iterator(mstats)(ar->mstats);
+	     !hashmap_const_iterator__is_end(mstats)(&it);
+	     hashmap_const_iterator__next(mstats)(&it)) {
+		const char *path = *hashmap_const_iterator__key(mstats)(&it);
+		const makefile_stats *mstats = hashmap_const_iterator__value(mstats)(&it);
+		report__add_makefile(
+			ar->rep,
+			path,
+			mstats->num_loaded,
+			(double)mstats->incl_load_time / 1000 / 1000,
+			(double)mstats->excl_load_time / 1000 / 1000);
+	}
 
-void statistics__free(statistics *st)
-{
-	free(st->in_file);
-	hashmap__free(contexts)(st->contexts);
-	hashmap__free(mstats)(st->mstats);
-	free(st);
+	return ar->rep;
 }
 
 static void
@@ -195,16 +212,16 @@ static void makefile_stats__destroy(makefile_stats *mst)
 }
 
 static void
-statistics__got_begin_file(statistics *st, const record *r)
+analyzer__got_begin_file(analyzer *ar, const record *r)
 {
 	/* Obtain a per-process context for this process, or create one.
 	 */
-	proc_ctx *ctx = hashmap__get(contexts)(st->contexts, &r->process);
+	proc_ctx *ctx = hashmap__get(contexts)(ar->contexts, &r->process);
 	if (!ctx) {
 		uint_fast64_t key = r->process;
 		proc_ctx val;
 		proc_ctx__init(&val);
-		ctx = hashmap__insert(contexts)(st->contexts, &key, &val);
+		ctx = hashmap__insert(contexts)(ar->contexts, &key, &val);
 	}
 
 	/* Push a root frame on the stack. */
@@ -215,25 +232,25 @@ statistics__got_begin_file(statistics *st, const record *r)
 	/* Create a makefile_stats for this makefile if we haven't seen it
 	 * before.
 	 */
-	if (!hashmap__contains(mstats)(st->mstats, &r->data.begin_file.path)) {
+	if (!hashmap__contains(mstats)(ar->mstats, &r->data.begin_file.path)) {
 		char *key = strdup(r->data.begin_file.path);
 		passert(key != NULL);
 		makefile_stats mst;
 		makefile_stats__init(&mst);
-		hashmap__insert(mstats)(st->mstats, &key, &mst);
+		hashmap__insert(mstats)(ar->mstats, &key, &mst);
 	}
 }
 
 static void
-statistics__got_end_file(statistics *st, const record *r)
+analyzer__got_end_file(analyzer *ar, const record *r)
 {
 	/* Obtain a per-process context for this process. It must always
 	 * exist.
 	 */
-	proc_ctx *ctx = hashmap__get(contexts)(st->contexts, &r->process);
+	proc_ctx *ctx = hashmap__get(contexts)(ar->contexts, &r->process);
 	if (!ctx) {
-		errx(1, "Orphan RT_END_FILE for pid %"PRIdMAX" in `%s': the profiling output is corrupted",
-		    (intmax_t)pid_of(r->process), st->in_file);
+		errx(1, "Orphan RT_END_FILE for pid %"PRIdMAX": the profiling output is corrupted",
+		    (intmax_t)pid_of(r->process));
 	}
 
 	/* Obtain the frame from the stack. It must always exist and it
@@ -243,19 +260,19 @@ statistics__got_end_file(statistics *st, const record *r)
 	if (vector__size(frames)(ctx->stack) == 1)
 		frame = vector__back(frames)(ctx->stack);
 	else
-		errx(1, "Unpaired RT_BEGIN_INCLUDE for pid %"PRIdMAX" in `%s': the profiling output is corrupted",
-		    (intmax_t)pid_of(r->process), st->in_file);
+		errx(1, "Unpaired RT_BEGIN_INCLUDE for pid %"PRIdMAX": the profiling output is corrupted",
+		    (intmax_t)pid_of(r->process));
 
 	/* Update the per-process context. */
 	if (frame->began_at > r->time)
-		errx(1, "Event order inverted for pid %"PRIdMAX" in `%s': the profiling output is corrupted",
-		    (intmax_t)pid_of(r->process), st->in_file);
+		errx(1, "Event order inverted for pid %"PRIdMAX": the profiling output is corrupted",
+		    (intmax_t)pid_of(r->process));
 	ctx->total_spent += r->time - frame->began_at;
 
 	/* Update a makefile_stats for this makefile. It must always
 	 * exist.
 	 */
-	makefile_stats *mst = hashmap__get(mstats)(st->mstats, &frame->path);
+	makefile_stats *mst = hashmap__get(mstats)(ar->mstats, &frame->path);
 	passert(mst != NULL);
 	mst->num_loaded++;
 	// FIXME: update other fields

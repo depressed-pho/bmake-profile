@@ -50,6 +50,7 @@ typedef struct {
 struct record_reader {
 	char *in_path;
 	FILE *in;
+	bool close_in;
 	bool last_rec_valid;
 	record last_rec;
 };
@@ -63,23 +64,25 @@ static char *record_reader__read_string(record_reader *rr);
 record_reader *
 record_reader__new(const char *path)
 {
-	FILE *in;
-	if (!strcmp(path, "-")) {
-		in = stdin;
-	}
-	else {
-		in = fopen(path, "r");
-		if (!in)
-			err(1, "Can't open `%s'", path);
-
-		if (flock(fileno(in), LOCK_SH | LOCK_NB) != 0)
-			err(1, "Can't lock `%s'", path);
-	}
-
 	record_reader *rr = malloc(sizeof(record_reader));
 	rr->in_path = strdup(path);
-	rr->in = in;
+	passert(rr->in_path != NULL);
 	rr->last_rec_valid = false;
+
+	if (!strcmp(path, "-")) {
+		rr->in = stdin;
+		rr->close_in = false;
+	}
+	else {
+		rr->in = fopen(path, "r");
+		if (!rr->in)
+			err(1, "Can't open `%s'", path);
+
+		if (flock(fileno(rr->in), LOCK_SH | LOCK_NB) != 0)
+			err(1, "Can't lock `%s'", path);
+
+		rr->close_in = true;
+	}
 
 	const file_header hd = record_reader__read_header(rr);
 	switch (hd.version) {
@@ -95,7 +98,7 @@ void
 record_reader__free(record_reader *rr)
 {
 	free(rr->in_path);
-	if (rr->in)
+	if (rr->close_in && rr->in)
 		fclose(rr->in);
 	if (rr->last_rec_valid)
 		record__destroy(&rr->last_rec);
