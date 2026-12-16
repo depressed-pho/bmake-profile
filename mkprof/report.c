@@ -34,6 +34,7 @@
 #  include <sys/cdefs.h>
 #  include <err.h>
 #endif
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,6 +62,7 @@ VECTOR_DEFINE(mstats, makefile_stats, NULL);
 struct report {
 	HASHMAP_OF(symbols) *interned;
 	VECTOR_OF(mstats) *mstats;
+	size_t num_procs;
 };
 
 static const char *report__intern(report *rep, const char *str);
@@ -72,6 +74,7 @@ report *report__new(void)
 	passert(rep != NULL);
 	rep->interned = hashmap__new(symbols)(HASHMAP_DEFAULT_LOAD_FACTOR);
 	rep->mstats = vector__new(mstats)();
+	rep->num_procs = 0;
 	return rep;
 }
 
@@ -80,11 +83,20 @@ void report__free(report *rep)
 	free(rep);
 }
 
+void report__add_process(report *rep, double _total_spent)
+{
+	assert(rep);
+	rep->num_procs++;
+}
+
 void
 report__add_makefile(
 	report *rep, const char *path,
 	size_t num_loaded, double incl_load_time, double excl_load_time)
 {
+	assert(rep);
+	assert(path);
+
 	makefile_stats mst = {
 		.path		= report__intern(rep, path),
 		.num_loaded	= num_loaded,
@@ -97,6 +109,8 @@ report__add_makefile(
 void
 report__output(const report *rep, const char *path)
 {
+	assert(rep);
+
 	FILE *out;
 	bool close_out;
 	if (path == NULL || !strcmp(path, "-")) {
@@ -112,9 +126,11 @@ report__output(const report *rep, const char *path)
 
 	fprintf(out, "# Makefile profiling report\n");
 	fprintf(out, "\n");
+	fprintf(out, "`make(1)` processes participated in profiling: %"PRIuMAX"\n",
+	    (uintmax_t)rep->num_procs);
+	fprintf(out, "\n");
 	fprintf(out, "## The most troubled makefiles\n");
 	fprintf(out, "\n");
-
 	fprintf(out, "Overall loading time: ");
 	double loading_total = 0;
 	for (size_t i = 0; i < vector__size(mstats)(rep->mstats); i++) {
@@ -122,6 +138,21 @@ report__output(const report *rep, const char *path)
 	}
 	report__fmt_time(out, loading_total);
 	fprintf(out, "\n");
+	fprintf(out, "\n");
+	fprintf(out, "The loading time includes makefile parsing, variable assignments and\n");
+	fprintf(out, "expansions. It doesn't include running time of jobs. Inclusive time\n");
+	fprintf(out, "means its own loading time plus any child makefiles it includes.\n");
+	fprintf(out, "\n");
+	// FIXME: sort the vector
+	for (size_t i = 0; i < vector__size(mstats)(rep->mstats); i++) {
+		const makefile_stats *mst = vector__get_const(mstats)(rep->mstats, i);
+		fprintf(out, "* `%s`: loaded %"PRIuMAX" %s, spent ",
+		    mst->path, (uintmax_t)(mst->num_loaded), mst->num_loaded == 1 ? "time" : "times");
+		report__fmt_time(out, mst->incl_load_time);
+		fprintf(out, " (%.1f%%) incl., ", (mst->incl_load_time / loading_total) * 100);
+		report__fmt_time(out, mst->excl_load_time);
+		fprintf(out, " (%.1f%%) excl.\n", (mst->excl_load_time / loading_total) * 100);
+	}
 
 	if (close_out)
 		fclose(out);
@@ -145,18 +176,24 @@ report__intern(report *rep, const char *str)
 static void
 report__fmt_time(FILE *out, double secs)
 {
-	bool is_first = true;
 	if (secs >= 60 * 60) {
-		const unsigned hrs = (unsigned)(secs / 60 / 60);
-		secs -= hrs * 60 * 60;
-		fprintf(out, "%udh", hrs);
-		is_first = false;
+		const unsigned h = (unsigned)(secs / 60 / 60);
+		secs -= h * 60 * 60;
+		fprintf(out, "%uh", h);
 	}
 	if (secs >= 60) {
-		const unsigned mins = (unsigned)(secs / 60);
-		secs -= mins * 60;
-		fprintf(out, "%s%udm", is_first ? "" : " ", mins);
-		is_first = false;
+		const unsigned m = (unsigned)(secs / 60);
+		secs -= m * 60;
+		fprintf(out, "%um", m);
 	}
-	fprintf(out, "%s%.1fs", is_first ? "" : " ", secs);
+
+	if (secs > 1) {
+		fprintf(out, "%.1fs", secs);
+	}
+	else if (secs > 1 / 1000) {
+		fprintf(out, "%.1fms", secs * 1000);
+	}
+	else {
+		fprintf(out, "%.1fus", secs * 1000 * 1000);
+	}
 }

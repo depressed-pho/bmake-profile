@@ -53,6 +53,8 @@ pid_of(uint_fast64_t process)
 typedef struct makefile_frame {
 	char *path; /* path to makefile */
 	uint_fast64_t began_at;
+	uint_fast64_t resumed_at;
+	uint_fast64_t suspended_at;
 } makefile_frame;
 static void makefile_frame__init(makefile_frame *frame, const record *r);
 static void makefile_frame__destroy(makefile_frame *frame);
@@ -76,6 +78,23 @@ typedef struct makefile_stats {
 	size_t num_loaded;
 	uint_fast64_t incl_load_time;
 	uint_fast64_t excl_load_time;
+	/*
+	 * RT_BEGIN_FILE: foo.mk
+	 * |                            <- a
+	 * `--. RT_BEGIN_INCLUDE: bar.mk
+	 *    |                         <- b
+	 *    `--. RT_BEGIN_INCLUDE: baz.mk
+	 *       |                      <- c
+	 *    ,--' RT_END_INCLUDE: baz.mk
+	 *    |                         <- d
+	 * ,--' RT_END_INCLUDE: bar.mk
+	 * |                            <- e
+	 * RT_END_FILE: foo.mk
+	 *
+	 * foo.mk: incl = a+b+c+d+e, excl = a+e
+	 * bar.mk: incl =   b+c+d  , excl = b+d
+	 * baz.mk: incl =     c    , excl = c
+	 */
 } makefile_stats;
 static void makefile_stats__init(makefile_stats *msg);
 static void makefile_stats__destroy(makefile_stats *mst);
@@ -93,6 +112,8 @@ struct analyzer {
 };
 static void analyzer__got_begin_file(analyzer *ar, const record *r);
 static void analyzer__got_end_file(analyzer *ar, const record *r);
+static void analyzer__got_begin_include(analyzer *ar, const record *r);
+static void analyzer__got_end_include(analyzer *ar, const record *r);
 
 analyzer *analyzer__new(void)
 {
@@ -121,21 +142,30 @@ analyzer__feed(analyzer *ar, const record *r)
 	case RT_END_FILE:
 		analyzer__got_end_file(ar, r);
 		break;
+	case RT_BEGIN_INCLUDE:
+		analyzer__got_begin_include(ar, r);
+		break;
+	case RT_END_INCLUDE:
+		analyzer__got_end_include(ar, r);
+		break;
+	case RT_VAR_ASSIGNMENT:
+		// FIXME
+		break;
 	default:
-		//panic("Unknown record type: %d", record__get_type(r));
+		panic("Unknown record type: %d", r->type);
 	}
 }
 
 const report *
 analyzer__report(const analyzer *ar)
 {
-	/* Verify that every per-process context is concluded at this
-	 * point, otherwise the input is truncated.
-	 */
 	for (HASHMAP_CONST_ITERATOR_OF(contexts) it = hashmap__const_iterator(contexts)(ar->contexts);
 	     !hashmap_const_iterator__is_end(contexts)(&it);
 	     hashmap_const_iterator__next(contexts)(&it)) {
 		const proc_ctx *ctx = hashmap_const_iterator__value(contexts)(&it);
+		/* Verify that every per-process context is concluded at this
+		 * point, otherwise the input is truncated.
+		 */
 		if (vector__size(frames)(ctx->stack) > 0) {
 			const uint_fast64_t process = *hashmap_const_iterator__key(contexts)(&it);
 			/* POSIX mandates that pid_t is a signed integer
@@ -145,6 +175,7 @@ analyzer__report(const analyzer *ar)
 			errx(1, "Unpaired RT_BEGIN_FILE for pid %"PRIdMAX": possibly a truncated file",
 			    (intmax_t)pid_of(process));
 		}
+		report__add_process(ar->rep, (double)ctx->total_spent / 1000 / 1000);
 	}
 
 	for (HASHMAP_CONST_ITERATOR_OF(mstats) it = hashmap__const_iterator(mstats)(ar->mstats);
@@ -179,6 +210,8 @@ makefile_frame__init(makefile_frame *frame, const record *r)
 	}
 	passert(frame->path != NULL);
 	frame->began_at = r->time;
+	frame->resumed_at = r->time;
+	frame->suspended_at = 0;
 }
 
 static void
@@ -275,8 +308,112 @@ analyzer__got_end_file(analyzer *ar, const record *r)
 	makefile_stats *mst = hashmap__get(mstats)(ar->mstats, &frame->path);
 	passert(mst != NULL);
 	mst->num_loaded++;
-	// FIXME: update other fields
+
+	/* Update its inclusive loading time. */
+	if (frame->resumed_at > r->time)
+		errx(1, "Event order inverted for pid %"PRIdMAX": the profiling output is corrupted",
+		    (intmax_t)pid_of(r->process));
+	mst->incl_load_time += r->time - frame->began_at;
+
+	/* And the exclusive one. */
+	if (frame->resumed_at > r->time)
+		errx(1, "Event order inverted for pid %"PRIdMAX": the profiling output is corrupted",
+		    (intmax_t)pid_of(r->process));
+	mst->excl_load_time += r->time - frame->resumed_at;
 
 	/* Pop the from the stack. The stack becomes empty here. */
 	vector__pop_back(frames)(ctx->stack);
+}
+
+static void analyzer__got_begin_include(analyzer *ar, const record *r)
+{
+	/* Obtain a per-process context for this process. It must always
+	 * exist.
+	 */
+	proc_ctx *ctx = hashmap__get(contexts)(ar->contexts, &r->process);
+	if (!ctx) {
+		errx(1, "Orphan RT_BEGIN_INCLUDE for pid %"PRIdMAX": the profiling output is corrupted",
+		    (intmax_t)pid_of(r->process));
+	}
+
+	/* Obtain the current frame on the stack. It must always exist. */
+	makefile_frame *cur_fr;
+	if (vector__size(frames)(ctx->stack) > 0)
+		cur_fr = vector__back(frames)(ctx->stack);
+	else
+		errx(1, "Unpaired RT_END_{FILE,INCLUDE} for pid %"PRIdMAX": the profiling output is corrupted",
+		    (intmax_t)pid_of(r->process));
+
+	/* The current one suspends here. */
+	cur_fr->suspended_at = r->time;
+
+	/* And update its exclusive loading time. */
+	makefile_stats *cur_st = hashmap__get(mstats)(ar->mstats, &cur_fr->path);
+	assert(cur_st != NULL);
+	if (cur_fr->resumed_at > r->time)
+		errx(1, "Event order inverted for pid %"PRIdMAX": the profiling output is corrupted",
+		    (intmax_t)pid_of(r->process));
+	cur_st->excl_load_time += r->time - cur_fr->resumed_at;
+
+	/* Push a new frame on the stack. */
+	makefile_frame next_fr;
+	makefile_frame__init(&next_fr, r);
+	vector__push_back(frames)(ctx->stack, &next_fr);
+
+	/* Create a makefile_stats for this makefile if we haven't seen it
+	 * before.
+	 */
+	if (!hashmap__contains(mstats)(ar->mstats, &r->data.begin_include.path)) {
+		char *key = strdup(r->data.begin_include.path);
+		passert(key != NULL);
+		makefile_stats mst;
+		makefile_stats__init(&mst);
+		hashmap__insert(mstats)(ar->mstats, &key, &mst);
+	}
+}
+
+static void analyzer__got_end_include(analyzer *ar, const record *r)
+{
+	/* Obtain a per-process context for this process. It must always
+	 * exist.
+	 */
+	proc_ctx *ctx = hashmap__get(contexts)(ar->contexts, &r->process);
+	if (!ctx) {
+		errx(1, "Orphan RT_END_INCLUDE for pid %"PRIdMAX": the profiling output is corrupted",
+		    (intmax_t)pid_of(r->process));
+	}
+
+	/* Obtain the current frame on the stack. It must always exist. */
+	makefile_frame *cur_fr;
+	if (vector__size(frames)(ctx->stack) > 1)
+		cur_fr = vector__back(frames)(ctx->stack);
+	else
+		errx(1, "Unpaired RT_END_{FILE,INCLUDE} for pid %"PRIdMAX": the profiling output is corrupted",
+		    (intmax_t)pid_of(r->process));
+
+	/* The current one ends here. Update its loading count. */
+	makefile_stats *cur_st = hashmap__get(mstats)(ar->mstats, &cur_fr->path);
+	assert(cur_st != NULL);
+	cur_st->num_loaded++;
+
+	/* And its inclusive loading time. */
+	if (cur_fr->began_at > r->time)
+		errx(1, "Event order inverted for pid %"PRIdMAX": the profiling output is corrupted",
+		    (intmax_t)pid_of(r->process));
+	cur_st->incl_load_time += r->time - cur_fr->began_at;
+
+	/* And the exclusive one. */
+	if (cur_fr->resumed_at > r->time)
+		errx(1, "Event order inverted for pid %"PRIdMAX": the profiling output is corrupted",
+		    (intmax_t)pid_of(r->process));
+	cur_st->excl_load_time += r->time - cur_fr->resumed_at;
+
+	/* Now the top-most frame can go. */
+	vector__pop_back(frames)(ctx->stack);
+
+	/* There must be another frame on the stack. Obtain it. */
+	makefile_frame *prev_fr = vector__back(frames)(ctx->stack);
+
+	/* The parent resumes here. */
+	prev_fr->resumed_at = r->time;
 }

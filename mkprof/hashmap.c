@@ -173,18 +173,19 @@ static void
 untyped_hashmap__swap_slot(
 	untyped_hashmap *m, untyped_hashmap_slot *s, size_t *hash, size_t *dib, void *key, void *value)
 {
-	untyped_hashmap_slot tmp;
-	memcpy(&tmp, s, untyped_hashmap__slot_size(m));
+	untyped_hashmap_slot *tmp = malloc(untyped_hashmap__slot_size(m));
+	passert(tmp != NULL);
+	memcpy(tmp, s, untyped_hashmap__slot_size(m));
 
 	untyped_hashmap_slot__set_hash(s, *hash);
 	untyped_hashmap_slot__set_dib(s, *dib);
 	memcpy(untyped_hashmap__slot_key(m, s), key, m->ksiz);
 	memcpy(untyped_hashmap__slot_value(m, s), value, m->vsiz);
 
-	*hash = untyped_hashmap_slot__get_hash(&tmp);
-	*dib = untyped_hashmap_slot__get_dib(&tmp);
-	memcpy(key, untyped_hashmap__slot_key(m, &tmp), m->ksiz);
-	memcpy(value, untyped_hashmap__slot_value(m, &tmp), m->vsiz);
+	*hash = untyped_hashmap_slot__get_hash(tmp);
+	*dib = untyped_hashmap_slot__get_dib(tmp);
+	memcpy(key, untyped_hashmap__slot_key(m, tmp), m->ksiz);
+	memcpy(value, untyped_hashmap__slot_value(m, tmp), m->vsiz);
 }
 
 __attribute__((__pure__))

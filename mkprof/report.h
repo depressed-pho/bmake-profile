@@ -32,6 +32,7 @@ typedef struct report report;
 
 report *report__new(void);
 void report__free(report *rep);
+void report__add_process(report *rep, double total_spent);
 void report__add_makefile(
 	report *rep, const char *path,
 	size_t num_loaded, double incl_load_time, double excl_load_time);
