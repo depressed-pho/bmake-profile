@@ -41,16 +41,10 @@
 #include <string.h>
 
 #include "hashmap.h"
+#include "intern.h"
 #include "panic.h"
 #include "report.h"
 #include "vector.h"
-
-HASHMAP_DEFINE(
-	symbols, char *, char *,
-	&hashmap__string_equal,
-	&hashmap__string_hash,
-	&hashmap__string_destroy,
-	&hashmap__string_destroy);
 
 typedef struct makefile_stats {
 	const char *path;
@@ -62,15 +56,12 @@ static int makefile_stats__cmp_excl_desc(const makefile_stats *a, const makefile
 VECTOR_DEFINE(mstats, makefile_stats, NULL);
 
 struct report {
-	HASHMAP_OF(symbols) *interned;
 	VECTOR_OF(mstats) *mstats;
 	size_t num_procs;
 	double mstats_excl_total;
 	double mstats_excl_avg;
 	double mstats_excl_stddev;
 };
-
-static const char *report__intern(report *rep, const char *str);
 static double report__mstats_excl_total(const report *rep) __attribute__((__pure__));
 static double report__mstats_excl_avg(const report *rep)  __attribute__((__pure__));
 static double report__mstats_excl_stddev(const report *rep)  __attribute__((__pure__));
@@ -80,7 +71,6 @@ report *report__new(void)
 {
 	report *rep = malloc(sizeof(*rep));
 	passert(rep != NULL);
-	rep->interned = hashmap__new(symbols)(HASHMAP_DEFAULT_LOAD_FACTOR);
 	rep->mstats = vector__new(mstats)();
 	rep->num_procs = 0;
 	rep->mstats_excl_total = nan("");
@@ -91,6 +81,7 @@ report *report__new(void)
 
 void report__free(report *rep)
 {
+	vector__free(mstats)(rep->mstats);
 	free(rep);
 }
 
@@ -109,7 +100,7 @@ report__add_makefile(
 	assert(path);
 
 	makefile_stats mst = {
-		.path		= report__intern(rep, path),
+		.path		= intern(path),
 		.num_loaded	= num_loaded,
 		.incl_load_time	= incl_load_time,
 		.excl_load_time	= excl_load_time
@@ -118,7 +109,7 @@ report__add_makefile(
 }
 
 void
-report__output(const report *rep, const char *path)
+report__output(const report *rep, const char *path, double stddev_cutoff)
 {
 	assert(rep);
 
@@ -158,7 +149,7 @@ report__output(const report *rep, const char *path)
 	for (size_t i = 0; i < vector__size(mstats)(rep->mstats); i++) {
 		const makefile_stats *mst = vector__get_const(mstats)(rep->mstats, i);
 		if (mst->excl_load_time <
-		    report__mstats_excl_avg(rep) + 0.5 * report__mstats_excl_stddev(rep)) {
+		    report__mstats_excl_avg(rep) + stddev_cutoff * report__mstats_excl_stddev(rep)) {
 			/* It's too boring to show from now on. Omit these. */
 			omitted_mstats++;
 			continue;
@@ -188,21 +179,6 @@ makefile_stats__cmp_excl_desc(const makefile_stats *a, const makefile_stats *b)
 		return 0;
 	else
 		return -1;
-}
-
-static const char *
-report__intern(report *rep, const char *str)
-{
-	const __typeof__(char *) *interned =
-	    hashmap__get(symbols)(rep->interned, __UNCONST(&str));
-	if (interned) {
-		return *interned;
-	}
-	else {
-		char *tmp = strdup(str);
-		passert(tmp != NULL);
-		return *hashmap__insert(symbols)(rep->interned, &tmp, &tmp);
-	}
 }
 
 static double

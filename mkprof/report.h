@@ -36,4 +36,4 @@ void report__add_process(report *rep, double total_spent);
 void report__add_makefile(
 	report *rep, const char *path,
 	size_t num_loaded, double incl_load_time, double excl_load_time);
-void report__output(const report *rep, const char *path);
+void report__output(const report *rep, const char *path, double stddev_cutoff);

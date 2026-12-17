@@ -356,6 +356,7 @@ untyped_hashmap__insert_impl(untyped_hashmap *m, size_t hash, void *key, void *v
 
 	size_t pos = hash & mask;
 	size_t dib = 0;
+	untyped_hashmap_slot *ret = NULL;
 	while (true) {
 		untyped_hashmap_slot *s = untyped_hashmap__get_slot(m, pos);
 
@@ -365,7 +366,9 @@ untyped_hashmap__insert_impl(untyped_hashmap *m, size_t hash, void *key, void *v
 			 */
 			untyped_hashmap__occupy_slot(m, s, hash, dib, key, value);
 			m->count++;
-			return untyped_hashmap__slot_value(m, s);
+			if (ret == NULL)
+				ret = s;
+			break;
 		}
 		else if (dib > untyped_hashmap_slot__get_dib(s)) {
 			/* Found an occupied slot but it's richer than us,
@@ -375,6 +378,11 @@ untyped_hashmap__insert_impl(untyped_hashmap *m, size_t hash, void *key, void *v
 			 * to be poorer).
 			 */
 			untyped_hashmap__swap_slot(m, s, &hash, &dib, key, value);
+			if (ret == NULL)
+				ret = s;
+			/* Don't break yet. Just record that we're going to
+			 * return this value.
+			 */
 		}
 		else if (untyped_hashmap__slot_key_equals(m, s, hash, key)) {
 			/* Found an old key. Destroy it, and place the new
@@ -382,12 +390,15 @@ untyped_hashmap__insert_impl(untyped_hashmap *m, size_t hash, void *key, void *v
 			 */
 			untyped_hashmap__occupy_slot(m, s, hash, dib, key, value);
 			m->count++;
-			return untyped_hashmap__slot_value(m, s);
+			if (ret == NULL)
+				ret = s;
+			break;
 		}
 
 		pos = (pos + 1) & mask;
 		dib++;
 	}
+	return untyped_hashmap__slot_value(m, ret);
 }
 
 bool

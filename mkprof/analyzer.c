@@ -40,6 +40,7 @@
 #include "analyzer.h"
 #include "fasthash.h"
 #include "hashmap.h"
+#include "intern.h"
 #include "panic.h"
 #include "vector.h"
 
@@ -51,7 +52,7 @@ pid_of(uint_fast64_t process)
 
 /* We maintain a stack of makefile inclusion for each process. */
 typedef struct makefile_frame {
-	char *path; /* path to makefile */
+	const char *path; /* path to makefile */
 	uint_fast64_t began_at;
 	uint_fast64_t resumed_at;
 	uint_fast64_t suspended_at;
@@ -99,15 +100,19 @@ typedef struct makefile_stats {
 static void makefile_stats__init(makefile_stats *msg);
 static void makefile_stats__destroy(makefile_stats *mst);
 HASHMAP_DEFINE(
-	mstats, char *, makefile_stats,
-	&hashmap__string_equal,
-	&hashmap__string_hash,
-	&hashmap__string_destroy,
+	mstats, const char *, makefile_stats,
+	__FPTRCAST(HASHMAP_EQUAL_KEYS_OF(mstats), &hashmap__string_equal),
+	__FPTRCAST(HASHMAP_HASH_KEY_OF(mstats), &hashmap__string_hash),
+	NULL,
 	&makefile_stats__destroy);
+
+//typedef struct assignment_loc {
+//} assignment_loc;
 
 struct analyzer {
 	HASHMAP_OF(contexts) *contexts;
 	HASHMAP_OF(mstats) *mstats;
+	//HASHMAP_OF(assigns) *assigns;
 	report *rep;
 };
 static void analyzer__got_begin_file(analyzer *ar, const record *r);
@@ -217,7 +222,6 @@ makefile_frame__init(makefile_frame *frame, const record *r)
 static void
 makefile_frame__destroy(makefile_frame *frame)
 {
-	free(frame->path);
 }
 
 static void
@@ -265,9 +269,10 @@ analyzer__got_begin_file(analyzer *ar, const record *r)
 	/* Create a makefile_stats for this makefile if we haven't seen it
 	 * before.
 	 */
-	if (!hashmap__contains(mstats)(ar->mstats, &r->data.begin_file.path)) {
-		char *key = strdup(r->data.begin_file.path);
-		passert(key != NULL);
+	if (!hashmap__contains(mstats)(ar->mstats,
+		(const char * const *)&r->data.begin_file.path)) {
+
+		const char *key = intern(r->data.begin_file.path);
 		makefile_stats mst;
 		makefile_stats__init(&mst);
 		hashmap__insert(mstats)(ar->mstats, &key, &mst);
@@ -363,9 +368,10 @@ static void analyzer__got_begin_include(analyzer *ar, const record *r)
 	/* Create a makefile_stats for this makefile if we haven't seen it
 	 * before.
 	 */
-	if (!hashmap__contains(mstats)(ar->mstats, &r->data.begin_include.path)) {
-		char *key = strdup(r->data.begin_include.path);
-		passert(key != NULL);
+	if (!hashmap__contains(mstats)(ar->mstats,
+		(const char * const *)&r->data.begin_include.path)) {
+
+		const char *key = intern(r->data.begin_include.path);
 		makefile_stats mst;
 		makefile_stats__init(&mst);
 		hashmap__insert(mstats)(ar->mstats, &key, &mst);

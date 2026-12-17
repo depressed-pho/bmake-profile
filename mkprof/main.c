@@ -53,7 +53,7 @@ main(int argc, char *argv[])
 	}
 	record_reader__free(rr);
 
-	report__output(analyzer__report(ar), opts->out_file);
+	report__output(analyzer__report(ar), opts->out_file, 0.5);
 
 	analyzer__free(ar);
 	options__free(opts);

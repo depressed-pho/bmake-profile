@@ -42,6 +42,7 @@
 #endif
 #include <assert.h>
 #include <stdbool.h>
+#include <stdlib.h>
 #include <sys/types.h>
 
 #if !defined(__FPTRCAST)
@@ -194,6 +195,10 @@ untyped_hashmap_const_iterator__next(untyped_hashmap_const_iterator *it)
 #define HASHMAP_CONST_ITERATOR_OF(name)	struct hashmap_const_iterator_of_ ## name
 #define HASHMAP_KEY_OF(name)		hashmap_of_ ## name ## __key_t
 #define HASHMAP_VALUE_OF(name)		hashmap_of_ ## name ## __value_t
+#define HASHMAP_EQUAL_KEYS_OF(name)	hashmap_of_ ## name ## __equal_keys_t
+#define HASHMAP_HASH_KEY_OF(name)	hashmap_of_ ## name ## __hash_key_t
+#define HASHMAP_DESTROY_KEY_OF(name)	hashmap_of_ ## name ## __destroy_key_t
+#define HASHMAP_DESTROY_VALUE_OF(name)	hashmap_of_ ## name ## __destroy_value_t
 #define HASHMAP_DEFINE(							      \
 	name, key_type, value_type,					      \
 	equal_keys, hash_key, destroy_key, destroy_value)		      \
