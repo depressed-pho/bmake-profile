@@ -33,7 +33,9 @@
 #else
 #  include <stdlib.h>
 #endif
-#include <execinfo.h>
+#if defined(USE_EXECINFO)
+#  include <execinfo.h>
+#endif
 #include <stdarg.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -51,10 +53,12 @@ panic(const char *fmt, ...)
 	va_end(ap);
 	putc('\n', stderr);
 
+#if defined(USE_EXECINFO)
 	fprintf(stderr, "backtrace:\n");
 	void *buffer[64];
 	size_t n_frames = (size_t)backtrace(buffer, 64);
 	backtrace_symbols_fd(buffer, n_frames, STDERR_FILENO);
+#endif
 
 	abort();
 }

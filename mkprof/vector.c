@@ -36,6 +36,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdbool.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "panic.h"
@@ -132,4 +133,12 @@ untyped_vector__pop_back(untyped_vector *v)
 		passert(v->elems != NULL);
 	}
 	v->len--;
+}
+
+void
+untyped_vector__sort(untyped_vector *v, int (*cmp)(const void *a, const void *b))
+{
+	assert(v);
+	assert(cmp);
+	qsort(v->elems, v->len, v->esize, cmp);
 }
