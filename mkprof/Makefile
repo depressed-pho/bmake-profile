@@ -9,6 +9,7 @@ SRCS+=	options.c
 SRCS+=	panic.c
 SRCS+=	record.c
 SRCS+=	report.c
+SRCS+=	str.c
 SRCS+=	vector.c
 WARNS=	6
 

@@ -85,11 +85,11 @@
  * +------+---------+---------+
  *
  * Variable assignment:
- * +------+---------+---------+---------+---------+----------+
- * | Type | Process |  Time   | LineNo  | VarName | Duration |
- * +======+=========+=========+=========+=========+==========+
- * | 0x05 | varuint | varuint | varuint | string  | varuint  |
- * +------+---------+---------+---------+---------+----------+
+ * +------+---------+---------+---------+----------+
+ * | Type | Process |  Time   | LineNo  | Duration |
+ * +======+=========+=========+=========+==========+
+ * | 0x05 | varuint | varuint | varuint | varuint  |
+ * +------+---------+---------+---------+----------+
  * where Duration is the time taken for the assignment in microseconds.
  */
 
@@ -130,7 +130,6 @@ typedef struct {
 		} beginInclude;
 		struct {
 			size_t lineNo;
-			char *varName;
 			uint_fast64_t duration;
 		} varAssignment;
 	} data;
@@ -362,28 +361,16 @@ Profile_EndInclude(void)
 }
 
 void
-Profile_BeginAssignment(unsigned lineNo, GNode* scope, const char *varName)
+Profile_BeginAssignment(unsigned lineNo)
 {
-	char* varNameExpanded;
-
 	if (!opts.profile)
 		return;
 
 	/* Assert that there is no assignment going on at the moment. */
 	assert(lastAssignment.data.varAssignment.lineNo == 0);
 
-	if (scope == NULL) {
-		varNameExpanded = bmake_strdup(varName);
-	}
-	else {
-		FStr tmp = FStr_InitRefer(varName);
-		Var_Expand(&tmp, scope, VARE_EVAL);
-		varNameExpanded = FStr_ToOwned(&tmp);
-	}
-
 	Record_Init(&lastAssignment, RT_VAR_ASSIGNMENT);
 	lastAssignment.data.varAssignment.lineNo = lineNo;
-	lastAssignment.data.varAssignment.varName = varNameExpanded;
 }
 
 void
@@ -471,9 +458,7 @@ Record_WriteAndDestroy(FILE *out, Record *rec)
 
 	case RT_VAR_ASSIGNMENT:
 		Record_WriteVarUInt(out, rec->data.varAssignment.lineNo);
-		Record_WriteString(out, rec->data.varAssignment.varName);
 		Record_WriteVarUInt(out, rec->data.varAssignment.duration);
-		free(rec->data.varAssignment.varName);
 		break;
 
 	default:

@@ -114,7 +114,7 @@ untyped_vector__sort(untyped_vector *v, int (*cmp)(const void *a, const void *b)
 
 /* Typed vectors */
 #define VECTOR_OF(name)		struct vector_of_ ## name
-#define VECTOR_VALUE_OF(name)	vector_of_ ## name ## __value_t;
+#define VECTOR_VALUE_OF(name)	vector_of_ ## name ## __value_t
 #define VECTOR_DEFINE(name, type, destroy_element)			      \
 	VECTOR_OF(name);						      \
 	typedef __typeof__(type) vector_of_ ## name ## __value_t;	      \
@@ -210,6 +210,8 @@ untyped_vector__sort(untyped_vector *v, int (*cmp)(const void *a, const void *b)
 #define vector__push_back(name)		vector_of_ ## name ## __push_back
 #define vector__pop_back(name)		vector_of_ ## name ## __pop_back
 #define vector__sort(name)		vector_of_ ## name ## __sort
+#define vector__untype(v)		((untyped_vector *)v)
+#define vector__untype_const(v)		((const untyped_vector *)v)
 
 /*
  * Utility functions

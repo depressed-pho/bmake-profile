@@ -116,7 +116,7 @@ fasthash32_string(const char *str, uint32_t seed)
 	return fasthash(str, strlen(str), seed);
 }
 
-#define fasthash_string(src, seed)					      \
+#define fasthash_string(str, seed)					      \
 	_Generic((seed),						      \
 		uint64_t: fasthash64_string,				      \
 		uint32_t: fasthash32_string				      \

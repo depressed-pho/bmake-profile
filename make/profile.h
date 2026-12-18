@@ -69,11 +69,9 @@ void Profile_EndInclude(void);
 
 /*
  * Record that a variable assignment occured at lineNo of the current
- * file. If scope is NULL, varName is assumed to be an expanded
- * name. Otherwise it is an unexpanded name. This has to be paired with
- * Profile_EndAssignment().
+ * file. This has to be paired with Profile_EndAssignment().
  */
-void Profile_BeginAssignment(unsigned lineNo, GNode* scope, const char *varName);
+void Profile_BeginAssignment(unsigned lineNo);
 
 /*
  * Record the end of the last variable assignment.

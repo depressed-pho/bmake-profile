@@ -1975,7 +1975,7 @@ Parse_Var(VarAssign *var, GNode *scope)
 	FStr avalue;		/* actual value (maybe expanded) */
 
 	if (includes.len > 0)
-		Profile_BeginAssignment(CurFile()->lineno, scope, var->varname);
+		Profile_BeginAssignment(CurFile()->lineno);
 
 	VarCheckSyntax(var->op, var->value, scope);
 	if (VarAssign_Eval(var->varname, var->op, var->value, scope, &avalue)) {
@@ -2295,7 +2295,7 @@ ParseGmakeExport(char *line)
 	}
 	*value++ = '\0';	/* terminate variable */
 
-	Profile_BeginAssignment(CurFile()->lineno, NULL, variable);
+	Profile_BeginAssignment(CurFile()->lineno);
 
 	/*
 	 * Expand the value before putting it in the environment.

@@ -147,7 +147,6 @@ record_reader__next(record_reader *rr)
 		break;
 	case RT_VAR_ASSIGNMENT:
 		r->data.var_assignment.line_no = record_reader__read_varuint(rr);
-		r->data.var_assignment.var_name = record_reader__read_string(rr);
 		r->data.var_assignment.duration = record_reader__read_varuint(rr);
 		break;
 	default:
@@ -174,7 +173,6 @@ record__destroy(record *r)
 	case RT_END_INCLUDE:
 		break;
 	case RT_VAR_ASSIGNMENT:
-		free(r->data.var_assignment.var_name);
 		break;
 	default:
 		panic("Unknown record type: %d", r->type);

@@ -98,27 +98,39 @@ typedef struct makefile_stats {
 	 */
 } makefile_stats;
 static void makefile_stats__init(makefile_stats *msg);
-static void makefile_stats__destroy(makefile_stats *mst);
 HASHMAP_DEFINE(
 	mstats, const char *, makefile_stats,
 	__FPTRCAST(HASHMAP_EQUAL_KEYS_OF(mstats), &hashmap__string_equal),
 	__FPTRCAST(HASHMAP_HASH_KEY_OF(mstats), &hashmap__string_hash),
-	NULL,
-	&makefile_stats__destroy);
+	NULL, NULL);
 
-//typedef struct assignment_loc {
-//} assignment_loc;
+typedef struct assignment_loc {
+	const char *path;
+	size_t line_no;
+} assignment_loc;
+static bool assignment_loc__equal(const assignment_loc *a, const assignment_loc *b);
+static size_t assignment_loc__hash(const assignment_loc *loc, size_t seed);
+typedef struct assignment_stats {
+	size_t num_assigned;
+	double time_spent;
+} assignment_stats;
+HASHMAP_DEFINE(
+	assigns, assignment_loc, assignment_stats,
+	&assignment_loc__equal,
+	&assignment_loc__hash,
+	NULL, NULL);
 
 struct analyzer {
 	HASHMAP_OF(contexts) *contexts;
 	HASHMAP_OF(mstats) *mstats;
-	//HASHMAP_OF(assigns) *assigns;
+	HASHMAP_OF(assigns) *assigns;
 	report *rep;
 };
 static void analyzer__got_begin_file(analyzer *ar, const record *r);
 static void analyzer__got_end_file(analyzer *ar, const record *r);
 static void analyzer__got_begin_include(analyzer *ar, const record *r);
 static void analyzer__got_end_include(analyzer *ar, const record *r);
+static void analyzer__got_var_assignment(analyzer *ar, const record *r);
 
 analyzer *analyzer__new(void)
 {
@@ -126,6 +138,7 @@ analyzer *analyzer__new(void)
 	passert(ar != NULL);
 	ar->contexts = hashmap__new(contexts)(HASHMAP_DEFAULT_LOAD_FACTOR);
 	ar->mstats = hashmap__new(mstats)(HASHMAP_DEFAULT_LOAD_FACTOR);
+	ar->assigns = hashmap__new(assigns)(HASHMAP_DEFAULT_LOAD_FACTOR);
 	ar->rep = report__new();
 	return ar;
 }
@@ -134,6 +147,7 @@ void analyzer__free(analyzer *ar)
 {
 	hashmap__free(contexts)(ar->contexts);
 	hashmap__free(mstats)(ar->mstats);
+	hashmap__free(assigns)(ar->assigns);
 	free(ar);
 }
 
@@ -154,7 +168,7 @@ analyzer__feed(analyzer *ar, const record *r)
 		analyzer__got_end_include(ar, r);
 		break;
 	case RT_VAR_ASSIGNMENT:
-		// FIXME
+		analyzer__got_var_assignment(ar, r);
 		break;
 	default:
 		panic("Unknown record type: %d", r->type);
@@ -196,6 +210,16 @@ analyzer__report(const analyzer *ar)
 			(double)mstats->excl_load_time / 1000 / 1000);
 	}
 
+	for (HASHMAP_CONST_ITERATOR_OF(assigns) it = hashmap__const_iterator(assigns)(ar->assigns);
+	     !hashmap_const_iterator__is_end(assigns)(&it);
+	     hashmap_const_iterator__next(assigns)(&it)) {
+		const assignment_loc *loc = hashmap_const_iterator__key(assigns)(&it);
+		const assignment_stats *ast = hashmap_const_iterator__value(assigns)(&it);
+		report__add_assignments(
+			ar->rep, loc->path, loc->line_no,
+			ast->num_assigned, ast->time_spent);
+	}
+
 	return ar->rep;
 }
 
@@ -204,16 +228,15 @@ makefile_frame__init(makefile_frame *frame, const record *r)
 {
 	switch (r->type) {
 	case RT_BEGIN_FILE:
-		frame->path = strdup(r->data.begin_file.path);
+		frame->path = intern(r->data.begin_file.path);
 		break;
 	case RT_BEGIN_INCLUDE:
-		frame->path = strdup(r->data.begin_include.path);
+		frame->path = intern(r->data.begin_include.path);
 		break;
 	default:
 		/* Should not reach here. */
 		passert("Unexpected record type" == NULL);
 	}
-	passert(frame->path != NULL);
 	frame->began_at = r->time;
 	frame->resumed_at = r->time;
 	frame->suspended_at = 0;
@@ -244,8 +267,17 @@ static void makefile_stats__init(makefile_stats *mst)
 	mst->excl_load_time = 0;
 }
 
-static void makefile_stats__destroy(makefile_stats *mst)
+static bool assignment_loc__equal(const assignment_loc *a, const assignment_loc *b)
 {
+	return !strcmp(a->path, b->path) && a->line_no == b->line_no;
+}
+
+static size_t assignment_loc__hash(const assignment_loc *loc, size_t seed)
+{
+	size_t hash = seed;
+	hash = fasthash_string(loc->path, hash);
+	hash = fasthash_any(loc->line_no, hash);
+	return hash;
 }
 
 static void
@@ -422,4 +454,47 @@ static void analyzer__got_end_include(analyzer *ar, const record *r)
 
 	/* The parent resumes here. */
 	prev_fr->resumed_at = r->time;
+}
+
+static void
+analyzer__got_var_assignment(analyzer *ar, const record *r)
+{
+	/* Obtain a per-process context for this process. It must always
+	 * exist.
+	 */
+	proc_ctx *ctx = hashmap__get(contexts)(ar->contexts, &r->process);
+	if (!ctx) {
+		errx(1, "Orphan RT_END_INCLUDE for pid %"PRIdMAX": the profiling output is corrupted",
+		    (intmax_t)pid_of(r->process));
+	}
+
+	/* Obtain the current frame on the stack. It must always exist. */
+	makefile_frame *frame;
+	if (vector__size(frames)(ctx->stack) > 0)
+		frame = vector__back(frames)(ctx->stack);
+	else
+		errx(1, "Unpaired RT_END_{FILE,INCLUDE} for pid %"PRIdMAX": the profiling output is corrupted",
+		    (intmax_t)pid_of(r->process));
+
+	/* Now we can construct a location of variable assignment. */
+	assignment_loc loc = {
+		.path = frame->path,
+		.line_no = r->data.var_assignment.line_no
+	};
+
+	/* Use that location to lookup an assignment stats. Create one if
+	 * it doesn't exist yet.
+	 */
+	assignment_stats *ast = hashmap__get(assigns)(ar->assigns, &loc);
+	if (!ast) {
+		assignment_stats tmp = {
+			.num_assigned = 0,
+			.time_spent = 0
+		};
+		ast = hashmap__insert(assigns)(ar->assigns, &loc, &tmp);
+	}
+
+	/* Now we can update the stats. */
+	ast->num_assigned++;
+	ast->time_spent += (double)r->data.var_assignment.duration / 1000 / 1000;
 }

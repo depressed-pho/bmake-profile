@@ -53,7 +53,6 @@ typedef struct record {
 		} begin_include;
 		struct {
 			size_t line_no;
-			char *var_name;
 			uint_fast64_t duration;
 		} var_assignment;
 	} data;
