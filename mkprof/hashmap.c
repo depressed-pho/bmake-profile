@@ -77,35 +77,35 @@ struct untyped_hashmap {
 
 __attribute__((__pure__))
 static bool
-untyped_hashmap_slot__is_occupied(const untyped_hashmap_slot *s)
+untyped_hashmap_slot__is_occupied(const untyped_hashmap_slot *sl)
 {
-	return s->hash & 1;
+	return sl->hash & 1;
 }
 
 __attribute__((__pure__))
 static size_t
-untyped_hashmap_slot__get_hash(const untyped_hashmap_slot *s)
+untyped_hashmap_slot__get_hash(const untyped_hashmap_slot *sl)
 {
-	return s->hash >> 1;
+	return sl->hash >> 1;
 }
 
 static void
-untyped_hashmap_slot__set_hash(untyped_hashmap_slot *s, size_t hash)
+untyped_hashmap_slot__set_hash(untyped_hashmap_slot *sl, size_t hash)
 {
-	s->hash = hash << 1 | 1;
+	sl->hash = hash << 1 | 1;
 }
 
 __attribute__((__pure__))
 static size_t
-untyped_hashmap_slot__get_dib(const untyped_hashmap_slot *s)
+untyped_hashmap_slot__get_dib(const untyped_hashmap_slot *sl)
 {
-	return s->dib;
+	return sl->dib;
 }
 
 static void
-untyped_hashmap_slot__set_dib(untyped_hashmap_slot *s, size_t dib)
+untyped_hashmap_slot__set_dib(untyped_hashmap_slot *sl, size_t dib)
 {
-	s->dib = dib;
+	sl->dib = dib;
 }
 
 __attribute__((__pure__))
@@ -125,62 +125,62 @@ untyped_hashmap__get_slot(untyped_hashmap *m, size_t idx)
 
 __attribute__((__pure__))
 static void *
-untyped_hashmap__slot_key(untyped_hashmap *, untyped_hashmap_slot *s)
+untyped_hashmap__slot_key(untyped_hashmap *, untyped_hashmap_slot *sl)
 {
-	return &s->pair[0];
+	return &sl->pair[0];
 }
 
 __attribute__((__pure__))
 static void *
-untyped_hashmap__slot_value(untyped_hashmap *m, untyped_hashmap_slot *s)
+untyped_hashmap__slot_value(untyped_hashmap *m, untyped_hashmap_slot *sl)
 {
-	return &s->pair[m->ksiz];
+	return &sl->pair[m->ksiz];
 }
 
 __attribute__((__pure__))
 static bool
 untyped_hashmap__slot_key_equals(
-	untyped_hashmap *m, untyped_hashmap_slot *s, size_t hash, const void *key)
+	untyped_hashmap *m, untyped_hashmap_slot *sl, size_t hash, const void *key)
 {
-	return untyped_hashmap_slot__get_hash(s) == hash &&
-	    m->eq(untyped_hashmap__slot_key(m, s), key);
+	return untyped_hashmap_slot__get_hash(sl) == hash &&
+	    m->eq(untyped_hashmap__slot_key(m, sl), key);
 }
 
 static void
-untyped_hashmap__clear_slot(untyped_hashmap *m, untyped_hashmap_slot *s)
+untyped_hashmap__clear_slot(untyped_hashmap *m, untyped_hashmap_slot *sl)
 {
-	if (untyped_hashmap_slot__is_occupied(s)) {
+	if (untyped_hashmap_slot__is_occupied(sl)) {
 		if (m->dkey)
-			m->dkey(untyped_hashmap__slot_key(m, s));
+			m->dkey(untyped_hashmap__slot_key(m, sl));
 		if (m->dval)
-			m->dval(untyped_hashmap__slot_value(m, s));
-		s->hash = 0;
+			m->dval(untyped_hashmap__slot_value(m, sl));
+		sl->hash = 0;
 	}
 }
 
 static void
 untyped_hashmap__occupy_slot(
-	untyped_hashmap *m, untyped_hashmap_slot *s, size_t hash, size_t dib, void *key, void *value)
+	untyped_hashmap *m, untyped_hashmap_slot *sl, size_t hash, size_t dib, void *key, void *value)
 {
-	untyped_hashmap__clear_slot(m, s);
-	untyped_hashmap_slot__set_hash(s, hash);
-	untyped_hashmap_slot__set_dib(s, dib);
-	memcpy(untyped_hashmap__slot_key(m, s), key, m->ksiz);
-	memcpy(untyped_hashmap__slot_value(m, s), value, m->vsiz);
+	untyped_hashmap__clear_slot(m, sl);
+	untyped_hashmap_slot__set_hash(sl, hash);
+	untyped_hashmap_slot__set_dib(sl, dib);
+	memcpy(untyped_hashmap__slot_key(m, sl), key, m->ksiz);
+	memcpy(untyped_hashmap__slot_value(m, sl), value, m->vsiz);
 }
 
 static void
 untyped_hashmap__swap_slot(
-	untyped_hashmap *m, untyped_hashmap_slot *s, size_t *hash, size_t *dib, void *key, void *value)
+	untyped_hashmap *m, untyped_hashmap_slot *sl, size_t *hash, size_t *dib, void *key, void *value)
 {
 	untyped_hashmap_slot *tmp = malloc(untyped_hashmap__slot_size(m));
 	passert(tmp != NULL);
-	memcpy(tmp, s, untyped_hashmap__slot_size(m));
+	memcpy(tmp, sl, untyped_hashmap__slot_size(m));
 
-	untyped_hashmap_slot__set_hash(s, *hash);
-	untyped_hashmap_slot__set_dib(s, *dib);
-	memcpy(untyped_hashmap__slot_key(m, s), key, m->ksiz);
-	memcpy(untyped_hashmap__slot_value(m, s), value, m->vsiz);
+	untyped_hashmap_slot__set_hash(sl, *hash);
+	untyped_hashmap_slot__set_dib(sl, *dib);
+	memcpy(untyped_hashmap__slot_key(m, sl), key, m->ksiz);
+	memcpy(untyped_hashmap__slot_value(m, sl), value, m->vsiz);
 
 	*hash = untyped_hashmap_slot__get_hash(tmp);
 	*dib = untyped_hashmap_slot__get_dib(tmp);
@@ -195,7 +195,7 @@ untyped_hashmap__get_load(const untyped_hashmap *m)
 	return (double)m->count / (double)m->cap;
 }
 
-static void *
+static untyped_hashmap_pair
 untyped_hashmap__insert_impl(untyped_hashmap *m, size_t hash, void *key, void *value);
 
 static void
@@ -208,11 +208,11 @@ untyped_hashmap__rehash(untyped_hashmap *m, size_t new_cap)
 	m->slots = calloc(new_cap, untyped_hashmap__slot_size(m));
 	passert(m->slots != NULL);
 	for (size_t i = 0; i < tmp.cap; i++) {
-		untyped_hashmap_slot *s = untyped_hashmap__get_slot(&tmp, i);
-		if (untyped_hashmap_slot__is_occupied(s)) {
-			const size_t hash = untyped_hashmap_slot__get_hash(s);
-			void *key = untyped_hashmap__slot_key(m, s);
-			void *value = untyped_hashmap__slot_value(m, s);
+		untyped_hashmap_slot *sl = untyped_hashmap__get_slot(&tmp, i);
+		if (untyped_hashmap_slot__is_occupied(sl)) {
+			const size_t hash = untyped_hashmap_slot__get_hash(sl);
+			void *key = untyped_hashmap__slot_key(m, sl);
+			void *value = untyped_hashmap__slot_value(m, sl);
 			untyped_hashmap__insert_impl(m, hash, key, value);
 		}
 	}
@@ -232,7 +232,7 @@ untyped_hashmap__new(
 	assert(equal_keys);
 	assert(hash_key);
 
-	untyped_hashmap *m = malloc(sizeof(untyped_hashmap));
+	untyped_hashmap *m = malloc(sizeof(*m));
 	passert(m != NULL);
 	m->eq = equal_keys;
 	m->hasher = hash_key;
@@ -274,28 +274,28 @@ untyped_hashmap__find(untyped_hashmap *m, const void *key, size_t* found_pos)
 	size_t pos = hash & mask;
 	size_t dib = 0;
 	while (true) {
-		untyped_hashmap_slot *s = untyped_hashmap__get_slot(m, pos);
+		untyped_hashmap_slot *sl = untyped_hashmap__get_slot(m, pos);
 
-		if (!untyped_hashmap_slot__is_occupied(s)) {
+		if (!untyped_hashmap_slot__is_occupied(sl)) {
 			/* Found an empty slot. The key definitely doesn't
 			 * exist in the map.
 			 */
 			return NULL;
 		}
-		else if (dib > untyped_hashmap_slot__get_dib(s)) {
+		else if (dib > untyped_hashmap_slot__get_dib(sl)) {
 			/* Found an occupied slot but it's richer than us,
 			 * which also means the key doesn't exist. It
-			 * cannot be the key we're searching for, because
-			 * if it was, there would been a swap during
+			 * cannot be the key we're looking for, because if
+			 * it was, there would been a swap during
 			 * insertion.
 			 */
 			return NULL;
 		}
-		else if (untyped_hashmap__slot_key_equals(m, s, hash, key)) {
+		else if (untyped_hashmap__slot_key_equals(m, sl, hash, key)) {
 			/* This is the key we've been searching for. */
 			if (found_pos)
 				*found_pos = pos;
-			return s;
+			return sl;
 		}
 		else {
 			pos = (pos + 1) & mask;
@@ -317,8 +317,8 @@ untyped_hashmap__get(untyped_hashmap *m, const void *key)
 {
 	assert(m);
 	assert(key);
-	untyped_hashmap_slot *s = untyped_hashmap__find(m, key, NULL);
-	return s ? untyped_hashmap__slot_value(m, s) : NULL;
+	untyped_hashmap_slot *sl = untyped_hashmap__find(m, key, NULL);
+	return sl ? untyped_hashmap__slot_value(m, sl) : NULL;
 }
 
 void untyped_hashmap__clear(untyped_hashmap *m)
@@ -326,8 +326,8 @@ void untyped_hashmap__clear(untyped_hashmap *m)
 	assert(m);
 	if (m->dkey || m->dval) {
 		for (size_t i = 0; i < m->cap; i++) {
-			untyped_hashmap_slot *s = untyped_hashmap__get_slot(m, i);
-			untyped_hashmap__clear_slot(m, s);
+			untyped_hashmap_slot *sl = untyped_hashmap__get_slot(m, i);
+			untyped_hashmap__clear_slot(m, sl);
 		}
 	}
 	free(m->slots);
@@ -336,7 +336,7 @@ void untyped_hashmap__clear(untyped_hashmap *m)
 	m->slots = NULL;
 }
 
-void *
+untyped_hashmap_pair
 untyped_hashmap__insert(untyped_hashmap *m, void *key, void *value)
 {
 	assert(m);
@@ -349,7 +349,7 @@ untyped_hashmap__insert(untyped_hashmap *m, void *key, void *value)
 	return untyped_hashmap__insert_impl(m, hash, key, value);
 }
 
-static void *
+static untyped_hashmap_pair
 untyped_hashmap__insert_impl(untyped_hashmap *m, size_t hash, void *key, void *value)
 {
 	const size_t mask = m->cap - 1; /* because it's a power of 2 */
@@ -358,47 +358,50 @@ untyped_hashmap__insert_impl(untyped_hashmap *m, size_t hash, void *key, void *v
 	size_t dib = 0;
 	untyped_hashmap_slot *ret = NULL;
 	while (true) {
-		untyped_hashmap_slot *s = untyped_hashmap__get_slot(m, pos);
+		untyped_hashmap_slot *sl = untyped_hashmap__get_slot(m, pos);
 
-		if (!untyped_hashmap_slot__is_occupied(s)) {
+		if (!untyped_hashmap_slot__is_occupied(sl)) {
 			/* Found an empty slot. The key definitely doesn't
 			 * exist in the map.
 			 */
-			untyped_hashmap__occupy_slot(m, s, hash, dib, key, value);
+			untyped_hashmap__occupy_slot(m, sl, hash, dib, key, value);
 			m->count++;
 			if (ret == NULL)
-				ret = s;
+				ret = sl;
 			break;
 		}
-		else if (dib > untyped_hashmap_slot__get_dib(s)) {
+		else if (dib > untyped_hashmap_slot__get_dib(sl)) {
 			/* Found an occupied slot but it's richer than us,
 			 * which also means the key doesn't exist. Replace
 			 * the slot with the current key, and continue to
 			 * find another slot for the rich (which is going
 			 * to be poorer).
 			 */
-			untyped_hashmap__swap_slot(m, s, &hash, &dib, key, value);
+			untyped_hashmap__swap_slot(m, sl, &hash, &dib, key, value);
 			if (ret == NULL)
-				ret = s;
+				ret = sl;
 			/* Don't break yet. Just record that we're going to
 			 * return this value.
 			 */
 		}
-		else if (untyped_hashmap__slot_key_equals(m, s, hash, key)) {
+		else if (untyped_hashmap__slot_key_equals(m, sl, hash, key)) {
 			/* Found an old key. Destroy it, and place the new
 			 * one here.
 			 */
-			untyped_hashmap__occupy_slot(m, s, hash, dib, key, value);
+			untyped_hashmap__occupy_slot(m, sl, hash, dib, key, value);
 			m->count++;
 			if (ret == NULL)
-				ret = s;
+				ret = sl;
 			break;
 		}
 
 		pos = (pos + 1) & mask;
 		dib++;
 	}
-	return untyped_hashmap__slot_value(m, ret);
+	return (untyped_hashmap_pair) {
+		.key = untyped_hashmap__slot_key(m, ret),
+		.value = untyped_hashmap__slot_value(m, ret)
+	};
 }
 
 bool
@@ -408,12 +411,12 @@ untyped_hashmap__remove(untyped_hashmap *m, const void *key)
 	assert(key);
 
 	size_t pos;
-	untyped_hashmap_slot *s = untyped_hashmap__find(m, key, &pos);
-	if (!s) {
+	untyped_hashmap_slot *sl = untyped_hashmap__find(m, key, &pos);
+	if (!sl) {
 		return false;
 	}
 
-	untyped_hashmap__clear_slot(m, s);
+	untyped_hashmap__clear_slot(m, sl);
 	m->count--;
 
 	/* It's not obvious what to do when the map becomes too
@@ -437,14 +440,14 @@ untyped_hashmap__remove(untyped_hashmap *m, const void *key)
 	const size_t mask = m->cap - 1;
 	while (true) {
 		const size_t next_pos = (pos + 1) & mask;
-		untyped_hashmap_slot *next_s =
+		untyped_hashmap_slot *next_sl =
 		    untyped_hashmap__get_slot(m, next_pos);
 
-		if (!untyped_hashmap_slot__is_occupied(next_s)) {
+		if (!untyped_hashmap_slot__is_occupied(next_sl)) {
 			/* Found an empty slot, which means we are done. */
 			break;
 		}
-		else if (untyped_hashmap_slot__get_dib(next_s) == 0) {
+		else if (untyped_hashmap_slot__get_dib(next_sl) == 0) {
 			/* Found an occupied slot with infinite wealth!
 			 * We're done in this case too!
 			 */
@@ -456,9 +459,9 @@ untyped_hashmap__remove(untyped_hashmap *m, const void *key)
 			 * ideal position.
 			 */
 			untyped_hashmap_slot__set_dib(
-				next_s,
-				untyped_hashmap_slot__get_dib(next_s) - 1);
-			memcpy(s, next_s, untyped_hashmap__slot_size(m));
+				next_sl,
+				untyped_hashmap_slot__get_dib(next_sl) - 1);
+			memcpy(sl, next_sl, untyped_hashmap__slot_size(m));
 			pos = next_pos;
 		}
 	}
@@ -505,8 +508,8 @@ untyped_hashmap__iterator(untyped_hashmap *m)
 	*_m = m;
 
 	for (size_t i = 0; i < m->cap; i++) {
-		untyped_hashmap_slot *s = untyped_hashmap__get_slot(m, i);
-		if (untyped_hashmap_slot__is_occupied(s)) {
+		untyped_hashmap_slot *sl = untyped_hashmap__get_slot(m, i);
+		if (untyped_hashmap_slot__is_occupied(sl)) {
 			/* It's in fact a pointer to the map and the slot
 			 * index!
 			 */
@@ -525,8 +528,8 @@ bool
 untyped_hashmap_iterator__is_end(const untyped_hashmap_iterator *it)
 {
 	assert(it);
-	untyped_hashmap *m = *untyped_hashmap_iterator__map_const(it);
-	size_t idx = *untyped_hashmap_iterator__slot_idx_const(it);
+	const untyped_hashmap *m = *untyped_hashmap_iterator__map_const(it);
+	const size_t idx = *untyped_hashmap_iterator__slot_idx_const(it);
 	return idx >= m->cap;
 }
 
@@ -536,13 +539,13 @@ untyped_hashmap_iterator__key(const untyped_hashmap_iterator *it)
 	assert(it);
 
 	untyped_hashmap *m = *untyped_hashmap_iterator__map_const(it);
-	size_t idx = *untyped_hashmap_iterator__slot_idx_const(it);
+	const size_t idx = *untyped_hashmap_iterator__slot_idx_const(it);
 	assert(idx < m->cap);
 
-	untyped_hashmap_slot *s = untyped_hashmap__get_slot(m, idx);
-	assert(untyped_hashmap_slot__is_occupied(s));
+	untyped_hashmap_slot *sl = untyped_hashmap__get_slot(m, idx);
+	assert(untyped_hashmap_slot__is_occupied(sl));
 
-	return untyped_hashmap__slot_key(m, s);
+	return untyped_hashmap__slot_key(m, sl);
 }
 
 void *
@@ -554,10 +557,10 @@ untyped_hashmap_iterator__value(const untyped_hashmap_iterator *it)
 	size_t idx = *untyped_hashmap_iterator__slot_idx_const(it);
 	assert(idx < m->cap);
 
-	untyped_hashmap_slot *s = untyped_hashmap__get_slot(m, idx);
-	assert(untyped_hashmap_slot__is_occupied(s));
+	untyped_hashmap_slot *sl = untyped_hashmap__get_slot(m, idx);
+	assert(untyped_hashmap_slot__is_occupied(sl));
 
-	return untyped_hashmap__slot_value(m, s);
+	return untyped_hashmap__slot_value(m, sl);
 }
 
 void
@@ -568,8 +571,8 @@ untyped_hashmap_iterator__next(untyped_hashmap_iterator *it)
 	size_t *_idx = untyped_hashmap_iterator__slot_idx(it);
 
 	for (size_t i = *_idx + 1; i < m->cap; i++) {
-		untyped_hashmap_slot *s = untyped_hashmap__get_slot(m, i);
-		if (untyped_hashmap_slot__is_occupied(s)) {
+		untyped_hashmap_slot *sl = untyped_hashmap__get_slot(m, i);
+		if (untyped_hashmap_slot__is_occupied(sl)) {
 			*_idx = i;
 			return;
 		}

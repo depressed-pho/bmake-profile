@@ -116,11 +116,9 @@ MAKE_RCSID("$NetBSD: targ.c,v 1.185 2025/05/07 19:49:00 rillig Exp $");
 static GNodeList allTargets = LST_INIT;
 static HashTable allTargetsByName;
 
-#ifdef CLEANUP
 static GNodeList allNodes = LST_INIT;
 
 static void GNode_Free(GNode *);
-#endif
 
 void
 Targ_Init(void)
@@ -131,7 +129,6 @@ Targ_Init(void)
 	SCOPE_CMDLINE = GNode_New("Command");
 }
 
-#ifdef CLEANUP
 void
 Targ_End(void)
 {
@@ -143,7 +140,6 @@ Targ_End(void)
 		GNode_Free(ln->datum);
 	Lst_Done(&allNodes);
 }
-#endif
 
 void
 Targ_Stats(void)
@@ -209,14 +205,10 @@ GNode_New(const char *name)
 	gn->lineno = 0;
 	gn->exit_status = 0;
 
-#ifdef CLEANUP
 	Lst_Append(&allNodes, gn);
-#endif
-
 	return gn;
 }
 
-#ifdef CLEANUP
 static void
 GNode_Free(GNode *gn)
 {
@@ -257,7 +249,6 @@ GNode_Free(GNode *gn)
 
 	free(gn);
 }
-#endif
 
 /* Get the existing global node, or return NULL. */
 GNode *

@@ -29,9 +29,8 @@
 #pragma once
 
 /*
- * An implementation of a finite map based on Robin Hood
- * hashing. Retrieval, insertion, and removal of key/value pairs are all
- * amortized O(1).
+ * An implementation of a finite map based on Robin Hood hashing. Lookup,
+ * insertion, and removal of key/value pairs are all amortized O(1).
  */
 
 #if defined(HAVE_NBCOMPAT_H)
@@ -54,6 +53,11 @@
  * via a pointer.
  */
 typedef struct untyped_hashmap untyped_hashmap;
+
+typedef struct {
+	const void *key;
+	void *value;
+} untyped_hashmap_pair;
 
 typedef struct {
 	/* It's very very opaque. */
@@ -115,18 +119,19 @@ untyped_hashmap__get_const(const untyped_hashmap *m, const void *key)
 void untyped_hashmap__clear(untyped_hashmap *m);
 
 /* Takes the ownership of the given key and the value. If the key/value
- * pair already exists in the map, it will be destroyed. Returns the
- * address of the inserted value, which is NOT the same as the address of
- * the supplied value (because it's moved in the map).
+ * pair already exists in the map, the existing pair will be destroyed and
+ * overwritten. Returns addresses of the inserted key and the value, which
+ * are NOT the same as the address of the supplied ones (because they're
+ * moved in the map).
  */
-void *untyped_hashmap__insert(untyped_hashmap *m, void *key, void *value);
+untyped_hashmap_pair untyped_hashmap__insert(untyped_hashmap *m, void *key, void *value);
 
 /* Returns true if the given key existed in the map, or false otherwise. */
 bool untyped_hashmap__remove(untyped_hashmap *m, const void *key);
 
-/* Returns an iterator object that iterates key/value pairs in the map. The
- * iterator becomes invalid once the map is mutated. Any further use of it
- * after the invalidation is UB.
+/* Returns an iterator object that iterates over key/value pairs in the
+ * map. The iterator becomes invalid once the map is mutated. Any further
+ * use of it after the invalidation is UB.
  */
 __attribute__((__pure__))
 untyped_hashmap_iterator
@@ -191,6 +196,7 @@ untyped_hashmap_const_iterator__next(untyped_hashmap_const_iterator *it)
  * Typed hashmaps
  */
 #define HASHMAP_OF(name)		struct hashmap_of_ ## name
+#define HASHMAP_PAIR_OF(name)		struct hashmap_pair_of_ ## name
 #define HASHMAP_ITERATOR_OF(name)	struct hashmap_iterator_of_ ## name
 #define HASHMAP_CONST_ITERATOR_OF(name)	struct hashmap_const_iterator_of_ ## name
 #define HASHMAP_KEY_OF(name)		hashmap_of_ ## name ## __key_t
@@ -204,6 +210,10 @@ untyped_hashmap_const_iterator__next(untyped_hashmap_const_iterator *it)
 	equal_keys, hash_key, destroy_key, destroy_value)		      \
 									      \
 	HASHMAP_OF(name);						      \
+	HASHMAP_PAIR_OF(name) {						      \
+		const key_type *key;					      \
+		value_type *value;					      \
+	};								      \
 	HASHMAP_ITERATOR_OF(name) {					      \
 		untyped_hashmap_iterator _it;				      \
 	};								      \
@@ -276,10 +286,15 @@ untyped_hashmap_const_iterator__next(untyped_hashmap_const_iterator *it)
 		untyped_hashmap__clear((untyped_hashmap *)m);		      \
 	}								      \
 									      \
-	static inline __typeof__(value_type) *				      \
+	static inline HASHMAP_PAIR_OF(name)				      \
 	hashmap_of_ ## name ## __insert(HASHMAP_OF(name) *m, __typeof__(key_type) *key, __typeof__(value_type) *value)	\
 	{								      \
-		return untyped_hashmap__insert((untyped_hashmap *)m, key, value); \
+		untyped_hashmap_pair pair =				      \
+		    untyped_hashmap__insert((untyped_hashmap *)m, key, value); \
+		return (HASHMAP_PAIR_OF(name)) {			      \
+			.key = __UNCONST(pair.key),			      \
+			.value = pair.value				      \
+		};							      \
 	}								      \
 									      \
 	static inline bool						      \

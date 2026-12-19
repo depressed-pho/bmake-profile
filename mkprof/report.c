@@ -58,17 +58,20 @@ typedef struct makefile {
 	double incl_load_time;
 	double excl_load_time;
 } makefile;
-static int makefile__cmp_excl_desc(const makefile *a, const makefile *b);
-VECTOR_DEFINE(makefiles, makefile, NULL);
+static int makefile__cmp_excl_desc(const makefile *a, const makefile *b, const void *);
+VECTOR_DEFINE(makefile, makefile, NULL);
 
 typedef struct assignment {
 	const char *path;
 	size_t line_no;
+	const char *var_name;
+	bool is_unused;
 	size_t num_assigned;
 	double time_spent;
 } assignment;
-static int assignment__cmp_time_spent(const assignment *a, const assignment *b);
-VECTOR_DEFINE(assigns, assignment, NULL);
+static int assignment__cmp_time_spent(const assignment *a, const assignment *b, const void *);
+static bool assignment__is_unused(const assignment *a, const void *);
+VECTOR_DEFINE(assignment, assignment, NULL);
 
 typedef struct expansion {
 	const char *path;
@@ -76,8 +79,8 @@ typedef struct expansion {
 	size_t num_expanded;
 	double time_spent;
 } expansion;
-static int expansion__cmp_time_spent(const expansion *a, const expansion *b);
-VECTOR_DEFINE(expands, expansion, NULL);
+static int expansion__cmp_time_spent(const expansion *a, const expansion *b, const void *);
+VECTOR_DEFINE(expansion, expansion, NULL);
 
 typedef struct aggregate {
 	double total;
@@ -88,10 +91,16 @@ static aggregate aggregate_vector(const untyped_vector *v, size_t offset);
 
 struct report {
 	size_t num_procs;
-	VECTOR_OF(makefiles) *makefiles;
-	VECTOR_OF(assigns) *assigns;
-	VECTOR_OF(expands) *expands;
+	VECTOR_OF(makefile) *makefiles;
+	VECTOR_OF(assignment) *assigns;
+	VECTOR_OF(expansion) *expands;
 };
+static void report__print_makefiles(
+	FILE *out, VECTOR_OF(makefile) *makefiles, const aggregate *agr, double stddev_cutoff);
+static void report__print_assigns(
+	FILE *out, VECTOR_OF(assignment) *assigns, const aggregate *agr, double stddev_cutoff);
+static void report__print_expands(
+	FILE *out, VECTOR_OF(expansion) *expands, const aggregate *agr, double stddev_cutoff);
 static void report__fmt_time(FILE *out, double secs);
 static void report__print_makefile_excerpt(
 	FILE *out, const char *path, size_t line_no, size_t indent);
@@ -103,17 +112,17 @@ report *report__new(void)
 	report *rep = malloc(sizeof(*rep));
 	passert(rep != NULL);
 	rep->num_procs = 0;
-	rep->makefiles = vector__new(makefiles)();
-	rep->assigns = vector__new(assigns)();
-	rep->expands = vector__new(expands)();
+	rep->makefiles = vector__new(makefile)();
+	rep->assigns = vector__new(assignment)();
+	rep->expands = vector__new(expansion)();
 	return rep;
 }
 
 void report__free(report *rep)
 {
-	vector__free(makefiles)(rep->makefiles);
-	vector__free(assigns)(rep->assigns);
-	vector__free(expands)(rep->expands);
+	vector__free(makefile)(rep->makefiles);
+	vector__free(assignment)(rep->assigns);
+	vector__free(expansion)(rep->expands);
 	free(rep);
 }
 
@@ -137,12 +146,12 @@ report__add_makefile(
 		.incl_load_time	= incl_load_time,
 		.excl_load_time	= excl_load_time
 	};
-	vector__push_back(makefiles)(rep->makefiles, &mk);
+	vector__push_back(makefile)(rep->makefiles, &mk);
 }
 
 void report__add_assignment(
-	report *rep, const char *path, size_t line_no,
-	size_t num_assigned, double time_spent)
+	report *rep, const char *path, size_t line_no, const char *var_name,
+	bool is_unused, size_t num_assigned, double time_spent)
 {
 	assert(rep);
 	assert(path);
@@ -150,10 +159,12 @@ void report__add_assignment(
 	assignment as = {
 		.path		= intern(path),
 		.line_no	= line_no,
+		.var_name       = intern(var_name),
+		.is_unused      = is_unused,
 		.num_assigned	= num_assigned,
 		.time_spent	= time_spent
 	};
-	vector__push_back(assigns)(rep->assigns, &as);
+	vector__push_back(assignment)(rep->assigns, &as);
 }
 
 void report__add_expansion(
@@ -169,7 +180,7 @@ void report__add_expansion(
 		.num_expanded	= num_expanded,
 		.time_spent	= time_spent
 	};
-	vector__push_back(expands)(rep->expands, &exp);
+	vector__push_back(expansion)(rep->expands, &exp);
 }
 
 void
@@ -193,110 +204,78 @@ report__output(const report *rep, const char *path, double stddev_cutoff)
 	fprintf(out, "# Makefile profiling report\n");
 	fprintf(out, "\n");
 	fprintf(out, "Number of makefiles involved: %"PRIuMAX"\n",
-	    (uintmax_t)vector__size(makefiles)(rep->makefiles));
+	    (uintmax_t)vector__size(makefile)(rep->makefiles));
 	fprintf(out, "\n");
 	fprintf(out, "Number of `make(1)` processes participated in profiling: %"PRIuMAX"\n",
 	    (uintmax_t)rep->num_procs);
 	fprintf(out, "\n");
 
-	const aggregate agr_makefiles =
-	    aggregate_vector(
-		    vector__untype_const(rep->makefiles),
-		    offsetof(makefile, excl_load_time));
-	fprintf(out, "## The most troubled makefiles\n");
-	fprintf(out, "\n");
-	fprintf(out, "Overall loading time: ");
-	report__fmt_time(out, agr_makefiles.total);
-	fprintf(out, "\n");
-	fprintf(out, "\n");
-	fprintf(out, "The loading time includes makefile parsing, variable assignments and\n");
-	fprintf(out, "expansions. It doesn't include running time of jobs. Inclusive time\n");
-	fprintf(out, "means its own loading time plus any child makefiles it includes.\n");
-	fprintf(out, "\n");
-	vector__sort(makefiles)(rep->makefiles, &makefile__cmp_excl_desc);
-	size_t omitted_makefiles = 0;
-	for (size_t i = 0; i < vector__size(makefiles)(rep->makefiles); i++) {
-		const makefile *mk = vector__get_const(makefiles)(rep->makefiles, i);
-		if (mk->excl_load_time < agr_makefiles.avg + stddev_cutoff * agr_makefiles.stddev) {
-			/* It's too boring to show from now on. Omit these. */
-			omitted_makefiles = vector__size(makefiles)(rep->makefiles) - i;
-			break;
-		}
-		fprintf(out, "* `%s`: loaded %"PRIuMAX" %s, spent ",
-		    mk->path, (uintmax_t)(mk->num_loaded), mk->num_loaded == 1 ? "time" : "times");
-		report__fmt_time(out, mk->incl_load_time);
-		fprintf(out, " (%.1f%%) incl., ", (mk->incl_load_time / agr_makefiles.total) * 100);
-		report__fmt_time(out, mk->excl_load_time);
-		fprintf(out, " (%.1f%%) excl.\n", (mk->excl_load_time / agr_makefiles.total) * 100);
+	{
+		const aggregate agr = aggregate_vector(
+			vector__untype_const(rep->makefiles),
+			offsetof(makefile, excl_load_time));
+		fprintf(out, "## The most troubled makefiles\n");
+		fprintf(out, "\n");
+		fprintf(out, "Total loading time: ");
+		report__fmt_time(out, agr.total);
+		fprintf(out, "\n");
+		fprintf(out, "\n");
+		fprintf(out, "The loading time includes makefile parsing, variable assignments and\n");
+		fprintf(out, "expansions. It doesn't include running time of jobs. Inclusive time\n");
+		fprintf(out, "means its own loading time plus any child makefiles it includes.\n");
+		fprintf(out, "\n");
+		report__print_makefiles(out, rep->makefiles, &agr, stddev_cutoff);
 	}
-	if (omitted_makefiles > 0)
-		fprintf(out, "* (%"PRIuMAX" makefiles omitted)\n", omitted_makefiles);
 
-	if (vector__size(assigns)(rep->assigns) > 0) {
-		const aggregate agr_assigns =
+	if (vector__size(assignment)(rep->assigns) > 0) {
+		const aggregate agr =
 		    aggregate_vector(
 			    vector__untype_const(rep->assigns),
 			    offsetof(assignment, time_spent));
 		fprintf(out, "\n");
 		fprintf(out, "## The most troubled variable assignments\n");
 		fprintf(out, "\n");
-		fprintf(out, "Overall assignment time: ");
-		report__fmt_time(out, agr_assigns.total);
+		fprintf(out, "Total assignment time: ");
+		report__fmt_time(out, agr.total);
 		fprintf(out, "\n");
 		fprintf(out, "\n");
 		fprintf(out, "The assignment time includes expansion time took for `!=` and `:=`\n");
 		fprintf(out, "assignments.\n");
 		fprintf(out, "\n");
-		vector__sort(assigns)(rep->assigns, &assignment__cmp_time_spent);
-		size_t omitted_assigns = 0;
-		for (size_t i = 0; i < vector__size(assigns)(rep->assigns); i++) {
-			const assignment *as = vector__get_const(assigns)(rep->assigns, i);
-			if (as->time_spent < agr_assigns.avg + stddev_cutoff * agr_assigns.stddev) {
-				/* It's too boring to show from now on. Omit these. */
-				omitted_assigns = vector__size(assigns)(rep->assigns) - i;
-				break;
-			}
-			fprintf(out, "* `%s`:%"PRIuMAX": assigned %"PRIuMAX" %s, spent ",
-			    as->path, (uintmax_t)as->line_no,
-			    as->num_assigned, as->num_assigned == 1 ? "time" : "times");
-			report__fmt_time(out, as->time_spent);
-			fprintf(out, " (%.1f%%)\n", (as->time_spent / agr_assigns.total) * 100);
-			report__print_makefile_excerpt(out, as->path, as->line_no, 2);
-		}
-		if (omitted_assigns > 0)
-			fprintf(out, "* (%"PRIuMAX" assignments omitted)\n", omitted_assigns);
+		report__print_assigns(out, rep->assigns, &agr, stddev_cutoff);
 	}
 
-	if (vector__size(expands)(rep->expands) > 0) {
-		const aggregate agr_expands =
-		    aggregate_vector(
-			    vector__untype_const(rep->expands),
-			    offsetof(expansion, time_spent));
+	VECTOR_OF(assignment) *unused_assigns =
+	    vector__new_filtered(assignment, void, rep->assigns, &assignment__is_unused, NULL);
+	if (vector__size(assignment)(unused_assigns) > 0) {
+		const aggregate agr = aggregate_vector(
+			vector__untype_const(unused_assigns),
+			offsetof(assignment, time_spent));
+		fprintf(out, "\n");
+		fprintf(out, "## The most wasted assignments\n");
+		fprintf(out, "\n");
+		fprintf(out, "Total wasted time: ");
+		report__fmt_time(out, agr.total);
+		fprintf(out, "\n");
+		fprintf(out, "\n");
+		fprintf(out, "These variables were expensive to assign, but they were never used while\n");
+		fprintf(out, "profiling.\n");
+		fprintf(out, "\n");
+		report__print_assigns(out, unused_assigns, &agr, stddev_cutoff);
+	}
+
+	if (vector__size(expansion)(rep->expands) > 0) {
+		const aggregate agr = aggregate_vector(
+			vector__untype_const(rep->expands),
+			offsetof(expansion, time_spent));
 		fprintf(out, "\n");
 		fprintf(out, "## The most troubled variable expansions\n");
 		fprintf(out, "\n");
-		fprintf(out, "Overall expansion time: ");
-		report__fmt_time(out, agr_expands.total);
+		fprintf(out, "Total expansion time: ");
+		report__fmt_time(out, agr.total);
 		fprintf(out, "\n");
 		fprintf(out, "\n");
-		vector__sort(expands)(rep->expands, &expansion__cmp_time_spent);
-		size_t omitted_expands = 0;
-		for (size_t i = 0; i < vector__size(expands)(rep->expands); i++) {
-			const expansion *exp = vector__get_const(expands)(rep->expands, i);
-			if (exp->time_spent < agr_expands.avg + stddev_cutoff * agr_expands.stddev) {
-				/* It's too boring to show from now on. Omit these. */
-				omitted_expands = vector__size(expands)(rep->expands) - i;
-				break;
-			}
-			fprintf(out, "* `%s`:%"PRIuMAX": expanded %"PRIuMAX" %s, spent ",
-			    exp->path, (uintmax_t)exp->line_no,
-			    exp->num_expanded, exp->num_expanded == 1 ? "time" : "times");
-			report__fmt_time(out, exp->time_spent);
-			fprintf(out, " (%.1f%%)\n", (exp->time_spent / agr_expands.total) * 100);
-			report__print_makefile_excerpt(out, exp->path, exp->line_no, 2);
-		}
-		if (omitted_expands > 0)
-			fprintf(out, "* (%"PRIuMAX" expansions omitted)\n", omitted_expands);
+		report__print_expands(out, rep->expands, &agr, stddev_cutoff);
 	}
 
 	if (close_out)
@@ -304,17 +283,22 @@ report__output(const report *rep, const char *path, double stddev_cutoff)
 }
 
 static int
-makefile__cmp_excl_desc(const makefile *a, const makefile *b)
+makefile__cmp_excl_desc(const makefile *a, const makefile *b, const void *)
 {
 	return (int)copysign(1, b->excl_load_time - a->excl_load_time);
 }
 
-static int assignment__cmp_time_spent(const assignment *a, const assignment *b)
+static int assignment__cmp_time_spent(const assignment *a, const assignment *b, const void *)
 {
 	return (int)copysign(1, b->time_spent - a->time_spent);
 }
 
-static int expansion__cmp_time_spent(const expansion *a, const expansion *b)
+static bool assignment__is_unused(const assignment *a, const void *)
+{
+	return a->is_unused;
+}
+
+static int expansion__cmp_time_spent(const expansion *a, const expansion *b, const void *)
 {
 	return (int)copysign(1, b->time_spent - a->time_spent);
 }
@@ -344,6 +328,93 @@ static aggregate aggregate_vector(const untyped_vector *v, size_t offset)
 	ret.stddev = sqrt(dev2s / (double)untyped_vector__size(v));
 
 	return ret;
+}
+
+static void
+report__print_makefiles(
+	FILE *out, VECTOR_OF(makefile) *makefiles, const aggregate *agr, double stddev_cutoff)
+{
+	vector__sort(makefile, void, makefiles, &makefile__cmp_excl_desc, NULL);
+
+	size_t omitted_makefiles = 0;
+	bool omit_further_makefiles = false;
+	for (size_t i = 0; i < vector__size(makefile)(makefiles); i++) {
+		if (omit_further_makefiles) {
+			omitted_makefiles = vector__size(makefile)(makefiles) - i;
+			break;
+		}
+		const makefile *mk = vector__get_const(makefile)(makefiles, i);
+		if (mk->excl_load_time < agr->avg + stddev_cutoff * agr->stddev) {
+			/* It's too boring to show from now on. Omit these. */
+			omit_further_makefiles = true;
+		}
+		fprintf(out, "* `%s`: loaded %"PRIuMAX" %s, spent ",
+		    mk->path, (uintmax_t)(mk->num_loaded), mk->num_loaded == 1 ? "time" : "times");
+		report__fmt_time(out, mk->incl_load_time);
+		fprintf(out, " (%.1f%%) incl., ", (mk->incl_load_time / agr->total) * 100);
+		report__fmt_time(out, mk->excl_load_time);
+		fprintf(out, " (%.1f%%) excl.\n", (mk->excl_load_time / agr->total) * 100);
+	}
+	if (omitted_makefiles > 0)
+		fprintf(out, "* (%"PRIuMAX" makefiles omitted)\n", omitted_makefiles);
+}
+
+static void
+report__print_assigns(
+	FILE *out, VECTOR_OF(assignment) *assigns, const aggregate *agr, double stddev_cutoff)
+{
+	vector__sort(assignment, void, assigns, &assignment__cmp_time_spent, NULL);
+
+	size_t omitted_assigns = 0;
+	bool omit_further_assigns = false;
+	for (size_t i = 0; i < vector__size(assignment)(assigns); i++) {
+		if (omit_further_assigns) {
+			omitted_assigns = vector__size(assignment)(assigns) - i;
+			break;
+		}
+		const assignment *as = vector__get_const(assignment)(assigns, i);
+		if (as->time_spent < agr->avg + stddev_cutoff * agr->stddev) {
+			/* It's too boring to show from now on. Omit these. */
+			omit_further_assigns = true;
+		}
+		fprintf(out, "* `%s`:%"PRIuMAX": `%s`: assigned %"PRIuMAX" %s, spent ",
+		    as->path, (uintmax_t)as->line_no, as->var_name,
+		    as->num_assigned, as->num_assigned == 1 ? "time" : "times");
+		report__fmt_time(out, as->time_spent);
+		fprintf(out, " (%.1f%%)\n", (as->time_spent / agr->total) * 100);
+		report__print_makefile_excerpt(out, as->path, as->line_no, 2);
+	}
+	if (omitted_assigns > 0)
+		fprintf(out, "* (%"PRIuMAX" assignments omitted)\n", omitted_assigns);
+}
+
+static void
+report__print_expands(
+	FILE *out, VECTOR_OF(expansion) *expands, const aggregate *agr, double stddev_cutoff)
+{
+	vector__sort(expansion, void, expands, &expansion__cmp_time_spent, NULL);
+
+	size_t omitted_expands = 0;
+	size_t omit_further_expands = false;
+	for (size_t i = 0; i < vector__size(expansion)(expands); i++) {
+		if (omit_further_expands) {
+			omitted_expands = vector__size(expansion)(expands) - i;
+			break;
+		}
+		const expansion *exp = vector__get_const(expansion)(expands, i);
+		if (exp->time_spent < agr->avg + stddev_cutoff * agr->stddev) {
+			/* It's too boring to show from now on. Omit these. */
+			omit_further_expands = true;
+		}
+		fprintf(out, "* `%s`:%"PRIuMAX": expanded %"PRIuMAX" %s, spent ",
+		    exp->path, (uintmax_t)exp->line_no,
+		    exp->num_expanded, exp->num_expanded == 1 ? "time" : "times");
+		report__fmt_time(out, exp->time_spent);
+		fprintf(out, " (%.1f%%)\n", (exp->time_spent / agr->total) * 100);
+		report__print_makefile_excerpt(out, exp->path, exp->line_no, 2);
+	}
+	if (omitted_expands > 0)
+		fprintf(out, "* (%"PRIuMAX" expansions omitted)\n", omitted_expands);
 }
 
 static void

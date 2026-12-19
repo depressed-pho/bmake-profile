@@ -1976,8 +1976,12 @@ Parse_Var(VarAssign *var, GNode *scope)
 {
 	FStr avalue;		/* actual value (maybe expanded) */
 
-	if (includes.len > 0)
-		Profile_BeginAssignment(CurFile()->lineno);
+	if (opts.profile && includes.len > 0) {
+		FStr varName = FStr_InitRefer(var->varname);
+		Var_Expand(&varName, scope, VARE_EVAL);
+		Profile_BeginAssignment(CurFile()->lineno, varName.str);
+		FStr_Done(&varName);
+	}
 
 	VarCheckSyntax(var->op, var->value, scope);
 	if (VarAssign_Eval(var->varname, var->op, var->value, scope, &avalue)) {
@@ -1985,8 +1989,10 @@ Parse_Var(VarAssign *var, GNode *scope)
 		FStr_Done(&avalue);
 	}
 
-	if (includes.len > 0)
+	if (opts.profile && includes.len > 0) {
+		Var_SetLocation(scope, var->varname, CurFile()->name.str, CurFile()->lineno);
 		Profile_EndAssignment();
+	}
 }
 
 
@@ -2301,7 +2307,7 @@ ParseGmakeExport(char *line)
 	}
 	*value++ = '\0';	/* terminate variable */
 
-	Profile_BeginAssignment(CurFile()->lineno);
+	Profile_BeginAssignment(CurFile()->lineno, variable);
 
 	/*
 	 * Expand the value before putting it in the environment.

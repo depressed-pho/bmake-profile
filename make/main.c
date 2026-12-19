@@ -1593,13 +1593,13 @@ main_CleanUp(void)
 	Var_Stats();
 	Targ_Stats();
 
-	Profile_End();
 #ifdef USE_META
 	meta_finish();
 #endif
+	Targ_End();
+	Profile_End();
 #ifdef CLEANUP
 	Suff_End();
-	Targ_End();
 	Arch_End();
 	Parse_End();
 	Dir_End();

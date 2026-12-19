@@ -85,11 +85,11 @@
  * +------+---------+---------+
  *
  * Variable assignment:
- * +------+---------+---------+---------+----------+
- * | Type | Process |  Time   | LineNo  | Duration |
- * +======+=========+=========+=========+==========+
- * | 0x05 | varuint | varuint | varuint | varuint  |
- * +------+---------+---------+---------+----------+
+ * +------+---------+---------+---------+---------+----------+
+ * | Type | Process |  Time   | LineNo  | VarName | Duration |
+ * +======+=========+=========+=========+=========+==========+
+ * | 0x05 | varuint | varuint | varuint | string  | varuint  |
+ * +------+---------+---------+---------+---------+----------+
  * where Duration is the time taken for the assignment in microseconds.
  *
  * Variable expansion:
@@ -100,6 +100,13 @@
  * +------+---------+---------+----------+---------+----------+
  * where "FilePath" is empty when the expansion happened while parsing a
  * makefile, in which case the makefile should be derived from the context.
+ *
+ * Unused variable:
+ * +------+---------+---------+----------+---------+---------+
+ * | Type | Process |  Time   | FilePath | LineNo  | VarName |
+ * +======+=========+=========+==========+=========+=========+
+ * | 0x07 | varuint | varuint | string   | varuint | string  |
+ * +------+---------+---------+----------+---------+---------+
  */
 
 #include <errno.h>
@@ -124,6 +131,7 @@ typedef enum {
 	RT_END_INCLUDE,
 	RT_VAR_ASSIGNMENT,
 	RT_VAR_EXPANSION,
+	RT_UNUSED_VARIABLE,
 } RecordType;
 
 typedef struct {
@@ -140,6 +148,7 @@ typedef struct {
 		} beginInclude;
 		struct {
 			size_t lineNo;
+			char *varName;
 			uint_fast64_t duration;
 		} varAssignment;
 		struct {
@@ -147,6 +156,11 @@ typedef struct {
 			size_t lineNo;
 			uint_fast64_t duration;
 		} varExpansion;
+		struct {
+			char *fName;
+			size_t lineNo;
+			char *varName;
+		} unusedVar;
 	} data;
 } Record;
 
@@ -378,7 +392,7 @@ Profile_EndInclude(void)
 }
 
 void
-Profile_BeginAssignment(unsigned lineNo)
+Profile_BeginAssignment(unsigned lineNo, const char *varName)
 {
 	if (!opts.profile)
 		return;
@@ -388,6 +402,7 @@ Profile_BeginAssignment(unsigned lineNo)
 
 	Record_Init(&lastAssignment, RT_VAR_ASSIGNMENT);
 	lastAssignment.data.varAssignment.lineNo = lineNo;
+	lastAssignment.data.varAssignment.varName = bmake_strdup(varName);
 }
 
 void
@@ -414,6 +429,7 @@ Profile_EndAssignment(void)
 
 	/* The assignment is over. */
 	lastAssignment.data.varAssignment.lineNo = 0;
+	lastAssignment.data.varAssignment.varName = NULL;
 }
 
 void
@@ -454,6 +470,30 @@ Profile_EndExpansion(void)
 
 	/* The expansion is over. */
 	lastExpansion.data.varExpansion.lineNo = 0;
+}
+
+void
+Profile_UnusedVariable(const char *fName, unsigned lineNo, const char *varName)
+{
+	char *fNameCopy;
+	char *varNameCopy;
+	Record *rec;
+
+	if (!opts.profile)
+		return;
+
+	fNameCopy = bmake_strdup(fName);
+	varNameCopy = bmake_strdup(varName);
+	pthread_mutex_lock(&mutex);
+
+	rec = Deque_PushBack(&writeQ);
+	Record_Init(rec, RT_UNUSED_VARIABLE);
+	rec->data.unusedVar.fName = fNameCopy;
+	rec->data.unusedVar.lineNo = lineNo;
+	rec->data.unusedVar.varName = varNameCopy;
+
+	pthread_mutex_unlock(&mutex);
+	pthread_cond_signal(&recorderNotified);
 }
 
 static void*
@@ -515,6 +555,8 @@ Record_WriteAndDestroy(FILE *out, Record *rec)
 
 	case RT_VAR_ASSIGNMENT:
 		Record_WriteVarUInt(out, rec->data.varAssignment.lineNo);
+		Record_WriteString(out, rec->data.varAssignment.varName);
+		free(rec->data.varAssignment.varName);
 		Record_WriteVarUInt(out, rec->data.varAssignment.duration);
 		break;
 
@@ -528,6 +570,14 @@ Record_WriteAndDestroy(FILE *out, Record *rec)
 		}
 		Record_WriteVarUInt(out, rec->data.varExpansion.lineNo);
 		Record_WriteVarUInt(out, rec->data.varExpansion.duration);
+		break;
+
+	case RT_UNUSED_VARIABLE:
+		Record_WriteString(out, rec->data.unusedVar.fName);
+		free(rec->data.unusedVar.fName);
+		Record_WriteVarUInt(out, rec->data.unusedVar.lineNo);
+		Record_WriteString(out, rec->data.unusedVar.varName);
+		free(rec->data.unusedVar.varName);
 		break;
 
 	default:

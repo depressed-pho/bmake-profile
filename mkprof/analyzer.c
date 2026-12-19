@@ -40,6 +40,7 @@
 #include "analyzer.h"
 #include "fasthash.h"
 #include "hashmap.h"
+#include "hashset.h"
 #include "intern.h"
 #include "panic.h"
 #include "vector.h"
@@ -104,22 +105,35 @@ HASHMAP_DEFINE(
 	__FPTRCAST(HASHMAP_HASH_KEY_OF(mstats), &hashmap__string_hash),
 	NULL, NULL);
 
-typedef struct source_loc {
+typedef struct variable_loc {
 	const char *path;
 	size_t line_no;
-} source_loc;
-static bool source_loc__equal(const source_loc *a, const source_loc *b);
-static size_t source_loc__hash(const source_loc *loc, size_t seed);
+	const char *var_name;
+} variable_loc;
+static bool variable_loc__equal(const variable_loc *a, const variable_loc *b);
+static size_t variable_loc__hash(const variable_loc *loc, size_t seed);
+HASHSET_DEFINE(
+	variables, variable_loc,
+	&variable_loc__equal,
+	&variable_loc__hash,
+	NULL);
 
 typedef struct assignment_stats {
 	size_t num_assigned;
 	double time_spent;
 } assignment_stats;
 HASHMAP_DEFINE(
-	assigns, source_loc, assignment_stats,
-	&source_loc__equal,
-	&source_loc__hash,
+	assigns, variable_loc, assignment_stats,
+	&variable_loc__equal,
+	&variable_loc__hash,
 	NULL, NULL);
+
+typedef struct source_loc {
+	const char *path;
+	size_t line_no;
+} source_loc;
+static bool source_loc__equal(const source_loc *a, const source_loc *b);
+static size_t source_loc__hash(const source_loc *loc, size_t seed);
 
 typedef struct expansion_stats {
 	size_t num_expanded;
@@ -136,6 +150,7 @@ struct analyzer {
 	HASHMAP_OF(mstats) *mstats;
 	HASHMAP_OF(assigns) *assigns;
 	HASHMAP_OF(expands) *expands;
+	HASHSET_OF(variables) *unused_vars;
 	report *rep;
 };
 static void analyzer__got_begin_file(analyzer *ar, const record *r);
@@ -144,6 +159,7 @@ static void analyzer__got_begin_include(analyzer *ar, const record *r);
 static void analyzer__got_end_include(analyzer *ar, const record *r);
 static void analyzer__got_var_assignment(analyzer *ar, const record *r);
 static void analyzer__got_var_expansion(analyzer *ar, const record *r);
+static void analyzer__got_unused_var(analyzer *ar, const record *r);
 
 analyzer *analyzer__new(void)
 {
@@ -153,6 +169,7 @@ analyzer *analyzer__new(void)
 	ar->mstats = hashmap__new(mstats)(HASHMAP_DEFAULT_LOAD_FACTOR);
 	ar->assigns = hashmap__new(assigns)(HASHMAP_DEFAULT_LOAD_FACTOR);
 	ar->expands = hashmap__new(expands)(HASHMAP_DEFAULT_LOAD_FACTOR);
+	ar->unused_vars = hashset__new(variables)(HASHSET_DEFAULT_LOAD_FACTOR);
 	ar->rep = report__new();
 	return ar;
 }
@@ -163,6 +180,7 @@ void analyzer__free(analyzer *ar)
 	hashmap__free(mstats)(ar->mstats);
 	hashmap__free(assigns)(ar->assigns);
 	hashmap__free(expands)(ar->expands);
+	hashset__free(variables)(ar->unused_vars);
 	free(ar);
 }
 
@@ -187,6 +205,9 @@ analyzer__feed(analyzer *ar, const record *r)
 		break;
 	case RT_VAR_EXPANSION:
 		analyzer__got_var_expansion(ar, r);
+		break;
+	case RT_UNUSED_VARIABLE:
+		analyzer__got_unused_var(ar, r);
 		break;
 	default:
 		panic("Unknown record type: %d", r->type);
@@ -231,11 +252,12 @@ analyzer__report(const analyzer *ar)
 	for (HASHMAP_CONST_ITERATOR_OF(assigns) it = hashmap__const_iterator(assigns)(ar->assigns);
 	     !hashmap_const_iterator__is_end(assigns)(&it);
 	     hashmap_const_iterator__next(assigns)(&it)) {
-		const source_loc *loc = hashmap_const_iterator__key(assigns)(&it);
+		const variable_loc *loc = hashmap_const_iterator__key(assigns)(&it);
 		const assignment_stats *ast = hashmap_const_iterator__value(assigns)(&it);
+		const bool is_unused = hashset__contains(variables)(ar->unused_vars, loc);
 		report__add_assignment(
-			ar->rep, loc->path, loc->line_no,
-			ast->num_assigned, ast->time_spent);
+			ar->rep, loc->path, loc->line_no, loc->var_name,
+			is_unused, ast->num_assigned, ast->time_spent);
 	}
 
 	for (HASHMAP_CONST_ITERATOR_OF(expands) it = hashmap__const_iterator(expands)(ar->expands);
@@ -295,6 +317,22 @@ static void makefile_stats__init(makefile_stats *mst)
 	mst->excl_load_time = 0;
 }
 
+static bool variable_loc__equal(const variable_loc *a, const variable_loc *b)
+{
+	return !strcmp(a->path, b->path) &&
+	    a->line_no == b->line_no &&
+	    !strcmp(a->var_name, b->var_name);
+}
+
+static size_t variable_loc__hash(const variable_loc *loc, size_t seed)
+{
+	size_t hash = seed;
+	hash = fasthash_string(loc->path, hash);
+	hash = fasthash_any(loc->line_no, hash);
+	hash = fasthash_string(loc->var_name, hash);
+	return hash;
+}
+
 static bool source_loc__equal(const source_loc *a, const source_loc *b)
 {
 	return !strcmp(a->path, b->path) && a->line_no == b->line_no;
@@ -318,7 +356,7 @@ analyzer__got_begin_file(analyzer *ar, const record *r)
 		uint_fast64_t key = r->process;
 		proc_ctx val;
 		proc_ctx__init(&val);
-		ctx = hashmap__insert(contexts)(ar->contexts, &key, &val);
+		ctx = hashmap__insert(contexts)(ar->contexts, &key, &val).value;
 	}
 
 	/* Push a root frame on the stack. */
@@ -505,9 +543,10 @@ analyzer__got_var_assignment(analyzer *ar, const record *r)
 		    (intmax_t)pid_of(r->process));
 
 	/* Now we can construct a location of variable assignment. */
-	source_loc loc = {
+	variable_loc loc = {
 		.path = frame->path,
-		.line_no = r->data.var_assignment.line_no
+		.line_no = r->data.var_assignment.line_no,
+		.var_name = intern(r->data.var_assignment.var_name)
 	};
 
 	/* Use that location to lookup an assignment stats. Create one if
@@ -519,7 +558,7 @@ analyzer__got_var_assignment(analyzer *ar, const record *r)
 			.num_assigned = 0,
 			.time_spent = 0
 		};
-		ast = hashmap__insert(assigns)(ar->assigns, &loc, &tmp);
+		ast = hashmap__insert(assigns)(ar->assigns, &loc, &tmp).value;
 	}
 
 	/* Now we can update the stats. */
@@ -568,10 +607,21 @@ analyzer__got_var_expansion(analyzer *ar, const record *r)
 			.num_expanded = 0,
 			.time_spent = 0
 		};
-		est = hashmap__insert(expands)(ar->expands, &loc, &tmp);
+		est = hashmap__insert(expands)(ar->expands, &loc, &tmp).value;
 	}
 
 	/* Now we can update the stats. */
 	est->num_expanded++;
 	est->time_spent += (double)r->data.var_expansion.duration / 1000 / 1000;
+}
+
+static void
+analyzer__got_unused_var(analyzer *ar, const record *r)
+{
+	variable_loc loc = {
+		.path = intern(r->data.unused_var.path),
+		.line_no = r->data.unused_var.line_no,
+		.var_name = intern(r->data.unused_var.var_name)
+	};
+	hashset__insert(variables)(ar->unused_vars, &loc);
 }

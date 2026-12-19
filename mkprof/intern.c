@@ -54,6 +54,6 @@ const char *intern(const char* str)
 	else {
 		char *tmp = strdup(str);
 		passert(tmp != NULL);
-		return *hashmap__insert(symbols)(syms, &tmp, &tmp);
+		return *hashmap__insert(symbols)(syms, &tmp, &tmp).value;
 	}
 }

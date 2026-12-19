@@ -28,6 +28,8 @@
 
 #pragma once
 
+#include <stdbool.h>
+
 typedef struct report report;
 
 report *report__new(void);
@@ -37,8 +39,8 @@ void report__add_makefile(
 	report *rep, const char *path,
 	size_t num_loaded, double incl_load_time, double excl_load_time);
 void report__add_assignment(
-	report *rep, const char *path, size_t line_no,
-	size_t num_assigned, double time_spent);
+	report *rep, const char *path, size_t line_no, const char *var_name,
+	bool is_unused, size_t num_assigned, double time_spent);
 void report__add_expansion(
 	report *rep, const char *path, size_t line_no,
 	size_t num_expanded, double time_spent);

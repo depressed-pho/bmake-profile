@@ -114,6 +114,10 @@
  *	Var_Stats	Print out hashing statistics if in -dh mode.
  *
  *	Var_Dump	Print out all variables defined in the given scope.
+ *
+ * Profiling:
+ *	Var_SetLocation	Set the location (filename and lineno) where the
+ *			variable was defined.
  */
 
 #include <sys/stat.h>
@@ -128,6 +132,7 @@
 #include "dir.h"
 #include "job.h"
 #include "metachar.h"
+#include "profile.h"
 
 /*	"@(#)var.c	8.3 (Berkeley) 3/19/94" */
 MAKE_RCSID("$NetBSD: var.c,v 1.1182 2026/07/13 19:23:55 rillig Exp $");
@@ -214,6 +219,21 @@ typedef struct Var {
 	 * the referenced variable just in time.
 	 */
 	bool reexport:1;
+
+	/*
+	 * The variable has been expanded at least once. This bit is used
+	 * only for profiling, to find variables that are expensive to
+	 * create but are never used.
+	 */
+	bool usedOnce:1;
+
+	/*
+	 * The location where the variable was defined. This information is
+	 * not always available, and the fields can be NULL and 0
+	 * respectively.
+	 */
+	const char *fName;
+	unsigned lineNo;
 } Var;
 
 /*
@@ -438,6 +458,9 @@ VarNew(FStr name, const char *value,
 	var->inUse = false;
 	var->exported = false;
 	var->reexport = false;
+	var->usedOnce = false;
+	var->fName = NULL;
+	var->lineNo = 0;
 	return var;
 }
 
@@ -624,7 +647,6 @@ Var_Delete(GNode *scope, const char *varname)
 	free(v);
 }
 
-#ifdef CLEANUP
 void
 Var_DeleteAll(GNode *scope)
 {
@@ -632,11 +654,12 @@ Var_DeleteAll(GNode *scope)
 	HashIter_Init(&hi, &scope->vars);
 	while (HashIter_Next(&hi)) {
 		Var *v = hi.entry->value;
+		if (!v->usedOnce && v->fName != NULL)
+			Profile_UnusedVariable(v->fName, v->lineNo, v->name.str);
 		Buf_Done(&v->val);
 		free(v);
 	}
 }
-#endif
 
 /*
  * Undefine one or more variables from the global scope.
@@ -4682,6 +4705,9 @@ Var_Parse(const char **pp, GNode *scope, VarEvalMode emode)
 			return val;
 	}
 
+	if (VarEvalMode_ShouldEval(emode))
+		v->usedOnce = true;
+
 	expr.name = v->name.str;
 	if (v->inUse && VarEvalMode_ShouldEval(emode)) {
 		Parse_Error(PARSE_FATAL, "Variable %s is recursive.",
@@ -4945,4 +4971,20 @@ Var_Dump(GNode *scope)
 	}
 
 	Vector_Done(&vec);
+}
+
+void
+Var_SetLocation(GNode *scope, const char *name, const char *fName, unsigned lineNo)
+{
+	FStr varname = FStr_InitRefer(name);
+	Var *v;
+
+	Var_Expand(&varname, scope, VARE_EVAL);
+	if ((v = VarFind(varname.str, scope, false)) != NULL) {
+		if (v->fName == NULL) {
+			v->fName = Str_Intern(fName);
+			v->lineNo = lineNo;
+		}
+	}
+	FStr_Done(&varname);
 }

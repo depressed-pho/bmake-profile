@@ -1039,9 +1039,7 @@ typedef enum VarExportMode {
 #define MAKE_SAVE_DOLLARS ".MAKE.SAVE_DOLLARS"
 
 void Var_Delete(GNode *, const char *);
-#ifdef CLEANUP
 void Var_DeleteAll(GNode *scope);
-#endif
 void Var_Undef(const char *);
 void Var_Set(GNode *, const char *, const char *);
 void Var_SetExpand(GNode *, const char *, const char *);
@@ -1063,6 +1061,7 @@ void Var_Export(VarExportMode, const char *);
 void Var_ExportVars(const char *);
 void Var_UnExport(bool, const char *);
 void Var_ReadOnly(const char *, bool);
+void Var_SetLocation(GNode *, const char *, const char *, unsigned);
 
 void Global_Set(const char *, const char *);
 void Global_Append(const char *, const char *);

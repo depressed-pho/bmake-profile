@@ -3,6 +3,7 @@
 PROG=	mkprof
 SRCS+=	analyzer.c
 SRCS+=	hashmap.c
+SRCS+=	hashset.c
 SRCS+=	intern.c
 SRCS+=	main.c
 SRCS+=	options.c

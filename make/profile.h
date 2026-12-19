@@ -71,7 +71,7 @@ void Profile_EndInclude(void);
  * Record that a variable assignment occured at lineNo of the current
  * file. This has to be paired with Profile_EndAssignment().
  */
-void Profile_BeginAssignment(unsigned lineNo);
+void Profile_BeginAssignment(unsigned lineNo, const char *varName);
 
 /*
  * Record the end of the last variable assignment.
@@ -89,5 +89,10 @@ void Profile_BeginExpansion(const char *fName, unsigned lineNo);
  * Record the end of the last variable expansion.
  */
 void Profile_EndExpansion(void);
+
+/*
+ * Record that a variable was defined but was never used.
+ */
+void Profile_UnusedVariable(const char *fName, unsigned lineNo, const char *varName);
 
 #endif

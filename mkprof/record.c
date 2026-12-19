@@ -147,6 +147,7 @@ record_reader__next(record_reader *rr)
 		break;
 	case RT_VAR_ASSIGNMENT:
 		r->data.var_assignment.line_no = record_reader__read_varuint(rr);
+		r->data.var_assignment.var_name = record_reader__read_string(rr);
 		r->data.var_assignment.duration = record_reader__read_varuint(rr);
 		break;
 	case RT_VAR_EXPANSION:
@@ -162,6 +163,11 @@ record_reader__next(record_reader *rr)
 		}
 		r->data.var_expansion.line_no = record_reader__read_varuint(rr);
 		r->data.var_expansion.duration = record_reader__read_varuint(rr);
+		break;
+	case RT_UNUSED_VARIABLE:
+		r->data.unused_var.path = record_reader__read_string(rr);
+		r->data.unused_var.line_no = record_reader__read_varuint(rr);
+		r->data.unused_var.var_name = record_reader__read_string(rr);
 		break;
 	default:
 		errx(1, "Unknown record type in `%s': %d", rr->in_path, type);
@@ -187,9 +193,14 @@ record__destroy(record *r)
 	case RT_END_INCLUDE:
 		break;
 	case RT_VAR_ASSIGNMENT:
+		free(r->data.var_assignment.var_name);
 		break;
 	case RT_VAR_EXPANSION:
 		free(r->data.var_expansion.path);
+		break;
+	case RT_UNUSED_VARIABLE:
+		free(r->data.unused_var.path);
+		free(r->data.unused_var.var_name);
 		break;
 	default:
 		panic("Unknown record type: %d", r->type);
@@ -232,9 +243,15 @@ static char *
 record_reader__read_string(record_reader *rr)
 {
 	size_t len = record_reader__read_varuint(rr);
+	if (len > 4096)
+		errx(1, "String too long: %"PRIuMAX, (uintmax_t)len);
+
 	char *str = malloc(len + 1);
+	passert(str != NULL);
+
 	if (len > 0 && fread(str, len, 1, rr->in) == 0)
 		err(1, "Cannot read file `%s'", rr->in_path);
 	str[len] = '\0';
+
 	return str;
 }

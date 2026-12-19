@@ -38,6 +38,7 @@ typedef enum record_type {
 	RT_END_INCLUDE,
 	RT_VAR_ASSIGNMENT,
 	RT_VAR_EXPANSION,
+	RT_UNUSED_VARIABLE,
 } record_type;
 
 typedef struct record {
@@ -54,6 +55,7 @@ typedef struct record {
 		} begin_include;
 		struct {
 			size_t line_no;
+			char *var_name;
 			uint_fast64_t duration;
 		} var_assignment;
 		struct {
@@ -61,6 +63,11 @@ typedef struct record {
 			size_t line_no;
 			uint_fast64_t duration;
 		} var_expansion;
+		struct {
+			char *path;
+			size_t line_no;
+			char *var_name;
+		} unused_var;
 	} data;
 } record;
 
