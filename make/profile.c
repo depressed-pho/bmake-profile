@@ -93,11 +93,13 @@
  * where Duration is the time taken for the assignment in microseconds.
  *
  * Variable expansion:
- * +------+---------+---------+---------+----------+
- * | Type | Process |  Time   | LineNo  | Duration |
- * +======+=========+=========+=========+==========+
- * | 0x06 | varuint | varuint | varuint | varuint  |
- * +------+---------+---------+---------+----------+
+ * +------+---------+---------+----------+---------+----------+
+ * | Type | Process |  Time   | FilePath | LineNo  | Duration |
+ * +======+=========+=========+==========+=========+==========+
+ * | 0x06 | varuint | varuint | string   | varuint | varuint  |
+ * +------+---------+---------+----------+---------+----------+
+ * where "FilePath" is empty when the expansion happened while parsing a
+ * makefile, in which case the makefile should be derived from the context.
  */
 
 #include <errno.h>
@@ -141,6 +143,7 @@ typedef struct {
 			uint_fast64_t duration;
 		} varAssignment;
 		struct {
+			char *fName;
 			size_t lineNo;
 			uint_fast64_t duration;
 		} varExpansion;
@@ -414,7 +417,7 @@ Profile_EndAssignment(void)
 }
 
 void
-Profile_BeginExpansion(unsigned lineNo)
+Profile_BeginExpansion(const char *fName, unsigned lineNo)
 {
 	if (!opts.profile)
 		return;
@@ -423,6 +426,7 @@ Profile_BeginExpansion(unsigned lineNo)
 	assert(lastExpansion.data.varExpansion.lineNo == 0);
 
 	Record_Init(&lastExpansion, RT_VAR_EXPANSION);
+	lastExpansion.data.varExpansion.fName  = fName ? bmake_strdup(fName) : NULL;
 	lastExpansion.data.varExpansion.lineNo = lineNo;
 }
 
@@ -515,6 +519,13 @@ Record_WriteAndDestroy(FILE *out, Record *rec)
 		break;
 
 	case RT_VAR_EXPANSION:
+		if (rec->data.varExpansion.fName) {
+			Record_WriteString(out, rec->data.varExpansion.fName);
+			free(rec->data.varExpansion.fName);
+		}
+		else {
+			Record_WriteString(out, "");
+		}
 		Record_WriteVarUInt(out, rec->data.varExpansion.lineNo);
 		Record_WriteVarUInt(out, rec->data.varExpansion.duration);
 		break;

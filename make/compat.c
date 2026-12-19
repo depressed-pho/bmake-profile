@@ -92,6 +92,7 @@
 #endif
 #include "metachar.h"
 #include "pathnames.h"
+#include "profile.h"
 
 /*	"@(#)compat.c	8.2 (Berkeley) 3/19/94"	*/
 MAKE_RCSID("$NetBSD: compat.c,v 1.268 2025/07/06 07:11:31 rillig Exp $");
@@ -256,7 +257,14 @@ Compat_RunCommand(const char *cmdp, GNode *gn, StringListNode *ln)
 	doIt = false;
 
 	parseErrorsBefore = parseErrors;
-	cmdStart = Var_SubstInTarget(cmd, gn);
+	if (gn->fname == NULL) {
+		cmdStart = Var_SubstInTarget(cmd, gn);
+	}
+	else {
+		Profile_BeginExpansion(gn->fname, gn->lineno);
+		cmdStart = Var_SubstInTarget(cmd, gn);
+		Profile_EndExpansion();
+	}
 	if (parseErrors != parseErrorsBefore) {
 		free(cmdStart);
 		return false;

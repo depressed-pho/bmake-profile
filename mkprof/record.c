@@ -150,6 +150,16 @@ record_reader__next(record_reader *rr)
 		r->data.var_assignment.duration = record_reader__read_varuint(rr);
 		break;
 	case RT_VAR_EXPANSION:
+		{
+			char *path = record_reader__read_string(rr);
+			if (strlen(path) > 0) {
+				r->data.var_expansion.path = path;
+			}
+			else {
+				free(path);
+				r->data.var_expansion.path = NULL;
+			}
+		}
 		r->data.var_expansion.line_no = record_reader__read_varuint(rr);
 		r->data.var_expansion.duration = record_reader__read_varuint(rr);
 		break;
@@ -179,6 +189,7 @@ record__destroy(record *r)
 	case RT_VAR_ASSIGNMENT:
 		break;
 	case RT_VAR_EXPANSION:
+		free(r->data.var_expansion.path);
 		break;
 	default:
 		panic("Unknown record type: %d", r->type);
@@ -222,7 +233,7 @@ record_reader__read_string(record_reader *rr)
 {
 	size_t len = record_reader__read_varuint(rr);
 	char *str = malloc(len + 1);
-	if (fread(str, len, 1, rr->in) == 0)
+	if (len > 0 && fread(str, len, 1, rr->in) == 0)
 		err(1, "Cannot read file `%s'", rr->in_path);
 	str[len] = '\0';
 	return str;

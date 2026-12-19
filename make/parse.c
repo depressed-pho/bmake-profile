@@ -662,7 +662,7 @@ HandleMessage(ParseErrorLevel level, const char *levelName, const char *umsg)
 		return;
 	}
 
-	Profile_BeginExpansion(CurFile()->lineno);
+	Profile_BeginExpansion(NULL, CurFile()->lineno);
 	xmsg = Var_Subst(umsg, SCOPE_CMDLINE, VARE_EVAL);
 	/* TODO: handle errors */
 	Profile_EndExpansion();
@@ -2048,7 +2048,7 @@ ParseInclude(char *directive)
 
 	*p = '\0';
 
-	Profile_BeginExpansion(CurFile()->lineno);
+	Profile_BeginExpansion(NULL, CurFile()->lineno);
 	Var_Expand(&file, SCOPE_CMDLINE, VARE_EVAL);
 	Profile_EndExpansion();
 	IncludeFile(file.str, endc == '>', directive[0] == 'd', silent);
@@ -2259,7 +2259,7 @@ ParseTraditionalInclude(char *line)
 
 	pp_skip_whitespace(&file);
 
-	Profile_BeginExpansion(CurFile()->lineno);
+	Profile_BeginExpansion(NULL, CurFile()->lineno);
 	all_files = Var_Subst(file, SCOPE_CMDLINE, VARE_EVAL);
 	/* TODO: handle errors */
 	Profile_EndExpansion();
@@ -2673,7 +2673,7 @@ ReadHighLevelLine(void)
 		if (line[0] != '.')
 			return line;
 
-		Profile_BeginExpansion(curFile->lineno);
+		Profile_BeginExpansion(NULL, curFile->lineno);
 		condResult = Cond_EvalLine(line);
 		Profile_EndExpansion();
 		if (curFile->guardState == GS_START) {
@@ -2901,7 +2901,7 @@ ParseDependencyLine(char *line)
 		}
 	}
 
-	Profile_BeginExpansion(CurFile()->lineno);
+	Profile_BeginExpansion(NULL, CurFile()->lineno);
 	expanded_line = Var_Subst(line, SCOPE_CMDLINE, VARE_EVAL);
 	/* TODO: handle errors */
 	Profile_EndExpansion();

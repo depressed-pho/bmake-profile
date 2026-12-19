@@ -57,6 +57,7 @@ typedef struct record {
 			uint_fast64_t duration;
 		} var_assignment;
 		struct {
+			char *path;
 			size_t line_no;
 			uint_fast64_t duration;
 		} var_expansion;

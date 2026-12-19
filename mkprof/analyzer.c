@@ -530,27 +530,33 @@ analyzer__got_var_assignment(analyzer *ar, const record *r)
 static void
 analyzer__got_var_expansion(analyzer *ar, const record *r)
 {
-	/* Obtain a per-process context for this process. It must always
-	 * exist.
-	 */
-	proc_ctx *ctx = hashmap__get(contexts)(ar->contexts, &r->process);
-	if (!ctx) {
-		errx(1, "Orphan RT_END_INCLUDE for pid %"PRIdMAX": the profiling output is corrupted",
-		    (intmax_t)pid_of(r->process));
-	}
+	const char *path = r->data.var_expansion.path;
 
-	/* Obtain the current frame on the stack. It must always exist. */
-	makefile_frame *frame;
-	if (vector__size(frames)(ctx->stack) > 0)
-		frame = vector__back(frames)(ctx->stack);
-	else
-		errx(1, "Unpaired RT_END_{FILE,INCLUDE} for pid %"PRIdMAX": the profiling output is corrupted",
-		    (intmax_t)pid_of(r->process));
+	if (!path) {
+		/* Obtain a per-process context for this process. It must always
+		 * exist.
+		 */
+		proc_ctx *ctx = hashmap__get(contexts)(ar->contexts, &r->process);
+		if (!ctx) {
+			errx(1, "Orphan RT_END_INCLUDE for pid %"PRIdMAX": the profiling output is corrupted",
+			    (intmax_t)pid_of(r->process));
+		}
+
+		/* Obtain the current frame on the stack. It must always exist. */
+		makefile_frame *frame;
+		if (vector__size(frames)(ctx->stack) > 0)
+			frame = vector__back(frames)(ctx->stack);
+		else
+			errx(1, "Unpaired RT_END_{FILE,INCLUDE} for pid %"PRIdMAX": the profiling output is corrupted",
+			    (intmax_t)pid_of(r->process));
+
+		path = frame->path;
+	}
 
 	/* Now we can construct a location of variable expansion. */
 	source_loc loc = {
-		.path = frame->path,
-		.line_no = r->data.var_assignment.line_no
+		.path = path,
+		.line_no = r->data.var_expansion.line_no
 	};
 
 	/* Use that location to lookup an assignment stats. Create one if

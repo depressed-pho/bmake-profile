@@ -121,6 +121,7 @@
 # include "meta.h"
 #endif
 #include "pathnames.h"
+#include "profile.h"
 #include "trace.h"
 
 /*	"@(#)job.c	8.2 (Berkeley) 3/19/94"	*/
@@ -1035,7 +1036,14 @@ JobWriteCommand(Job *job, ShellWriter *wr, StringListNode *ln, const char *ucmd)
 
 	run = GNode_ShouldExecute(job->node);
 
-	xcmd = Var_SubstInTarget(ucmd, job->node);
+	if (job->node->fname == NULL) {
+		xcmd = Var_SubstInTarget(ucmd, job->node);
+	}
+	else {
+		Profile_BeginExpansion(job->node->fname, job->node->lineno);
+		xcmd = Var_SubstInTarget(ucmd, job->node);
+		Profile_EndExpansion();
+	}
 	/* TODO: handle errors */
 	xcmdStart = xcmd;
 

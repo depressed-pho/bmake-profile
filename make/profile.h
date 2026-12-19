@@ -80,10 +80,10 @@ void Profile_EndAssignment(void);
 
 /*
  * Record that a variable expansion (but not during an assignment) occured
- * at lineNo of the current file. This has to be paired with
- * Profile_EndExpansion().
+ * at lineNo of the current file (when fName is NULL) or a given file (when
+ * it's not). This has to be paired with Profile_EndExpansion().
  */
-void Profile_BeginExpansion(unsigned lineNo);
+void Profile_BeginExpansion(const char *fName, unsigned lineNo);
 
 /*
  * Record the end of the last variable expansion.
