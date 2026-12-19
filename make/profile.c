@@ -318,7 +318,7 @@ Profile_BeginFile(const char *fName)
 	if (!opts.profile)
 		return;
 
-	if (fName[0] != '/' && strcmp(fName, "(stdin)") != 0) {
+	if (strcmp(fName, "(stdin)") != 0) {
 		cached_realpath(fName, buf);
 		fName = buf;
 	}
@@ -355,14 +355,15 @@ void
 Profile_BeginInclude(unsigned lineNo, const char *fName)
 {
 	char *fNameCopy;
+	char buf[MAXPATHLEN + 1];
 	Record *rec;
 
 	if (!opts.profile)
 		return;
 
-	assert(fName[0] == '/'); // fName is expected to be an absolute path.
+	cached_realpath(fName, buf);
 
-	fNameCopy = bmake_strdup(fName);
+	fNameCopy = bmake_strdup(buf);
 	pthread_mutex_lock(&mutex);
 
 	rec = Deque_PushBack(&writeQ);

@@ -336,27 +336,30 @@ report__print_makefiles(
 {
 	vector__sort(makefile, void, makefiles, &makefile__cmp_excl_desc, NULL);
 
-	size_t omitted_makefiles = 0;
-	bool omit_further_makefiles = false;
+	size_t n_omitted = 0;
+	bool omit_further = false;
 	for (size_t i = 0; i < vector__size(makefile)(makefiles); i++) {
-		if (omit_further_makefiles) {
-			omitted_makefiles = vector__size(makefile)(makefiles) - i;
+		if (omit_further) {
+			n_omitted = vector__size(makefile)(makefiles) - i;
 			break;
 		}
 		const makefile *mk = vector__get_const(makefile)(makefiles, i);
 		if (mk->excl_load_time < agr->avg + stddev_cutoff * agr->stddev) {
 			/* It's too boring to show from now on. Omit these. */
-			omit_further_makefiles = true;
+			omit_further = true;
 		}
-		fprintf(out, "* `%s`: loaded %"PRIuMAX" %s, spent ",
-		    mk->path, (uintmax_t)(mk->num_loaded), mk->num_loaded == 1 ? "time" : "times");
+		fprintf(out, "%"PRIuMAX". `%s`: loaded %"PRIuMAX" %s, spent ",
+		    (uintmax_t)i + 1, mk->path, (uintmax_t)mk->num_loaded, mk->num_loaded == 1 ? "time" : "times");
 		report__fmt_time(out, mk->incl_load_time);
 		fprintf(out, " (%.1f%%) incl., ", (mk->incl_load_time / agr->total) * 100);
 		report__fmt_time(out, mk->excl_load_time);
 		fprintf(out, " (%.1f%%) excl.\n", (mk->excl_load_time / agr->total) * 100);
 	}
-	if (omitted_makefiles > 0)
-		fprintf(out, "* (%"PRIuMAX" makefiles omitted)\n", omitted_makefiles);
+	if (n_omitted > 0) {
+		size_t n_shown = vector__size(makefile)(makefiles) - n_omitted;
+		fprintf(out, "%"PRIuMAX". (%"PRIuMAX" makefiles omitted)\n",
+		    (uintmax_t)n_shown + 1, (uintmax_t)n_omitted);
+	}
 }
 
 static void
@@ -365,27 +368,30 @@ report__print_assigns(
 {
 	vector__sort(assignment, void, assigns, &assignment__cmp_time_spent, NULL);
 
-	size_t omitted_assigns = 0;
-	bool omit_further_assigns = false;
+	size_t n_omitted = 0;
+	bool omit_further = false;
 	for (size_t i = 0; i < vector__size(assignment)(assigns); i++) {
-		if (omit_further_assigns) {
-			omitted_assigns = vector__size(assignment)(assigns) - i;
+		if (omit_further) {
+			n_omitted = vector__size(assignment)(assigns) - i;
 			break;
 		}
 		const assignment *as = vector__get_const(assignment)(assigns, i);
 		if (as->time_spent < agr->avg + stddev_cutoff * agr->stddev) {
 			/* It's too boring to show from now on. Omit these. */
-			omit_further_assigns = true;
+			omit_further = true;
 		}
-		fprintf(out, "* `%s`:%"PRIuMAX": `%s`: assigned %"PRIuMAX" %s, spent ",
-		    as->path, (uintmax_t)as->line_no, as->var_name,
+		fprintf(out, "%"PRIuMAX". `%s`:%"PRIuMAX": `%s`: assigned %"PRIuMAX" %s, spent ",
+		    (uintmax_t)i + 1, as->path, (uintmax_t)as->line_no, as->var_name,
 		    as->num_assigned, as->num_assigned == 1 ? "time" : "times");
 		report__fmt_time(out, as->time_spent);
 		fprintf(out, " (%.1f%%)\n", (as->time_spent / agr->total) * 100);
 		report__print_makefile_excerpt(out, as->path, as->line_no, 2);
 	}
-	if (omitted_assigns > 0)
-		fprintf(out, "* (%"PRIuMAX" assignments omitted)\n", omitted_assigns);
+	if (n_omitted > 0) {
+		size_t n_shown = vector__size(assignment)(assigns) - n_omitted;
+		fprintf(out, "%"PRIuMAX". (%"PRIuMAX" assignments omitted)\n",
+		    (uintmax_t)n_shown + 1, n_omitted);
+	}
 }
 
 static void
@@ -394,27 +400,30 @@ report__print_expands(
 {
 	vector__sort(expansion, void, expands, &expansion__cmp_time_spent, NULL);
 
-	size_t omitted_expands = 0;
-	size_t omit_further_expands = false;
+	size_t n_omitted = 0;
+	size_t omit_further = false;
 	for (size_t i = 0; i < vector__size(expansion)(expands); i++) {
-		if (omit_further_expands) {
-			omitted_expands = vector__size(expansion)(expands) - i;
+		if (omit_further) {
+			n_omitted = vector__size(expansion)(expands) - i;
 			break;
 		}
 		const expansion *exp = vector__get_const(expansion)(expands, i);
 		if (exp->time_spent < agr->avg + stddev_cutoff * agr->stddev) {
 			/* It's too boring to show from now on. Omit these. */
-			omit_further_expands = true;
+			omit_further = true;
 		}
-		fprintf(out, "* `%s`:%"PRIuMAX": expanded %"PRIuMAX" %s, spent ",
-		    exp->path, (uintmax_t)exp->line_no,
+		fprintf(out, "%"PRIuMAX". `%s`:%"PRIuMAX": expanded %"PRIuMAX" %s, spent ",
+		    (uintmax_t)i + 1, exp->path, (uintmax_t)exp->line_no,
 		    exp->num_expanded, exp->num_expanded == 1 ? "time" : "times");
 		report__fmt_time(out, exp->time_spent);
 		fprintf(out, " (%.1f%%)\n", (exp->time_spent / agr->total) * 100);
 		report__print_makefile_excerpt(out, exp->path, exp->line_no, 2);
 	}
-	if (omitted_expands > 0)
-		fprintf(out, "* (%"PRIuMAX" expansions omitted)\n", omitted_expands);
+	if (n_omitted > 0) {
+		size_t n_shown = vector__size(expansion)(expands) - n_omitted;
+		fprintf(out, "%"PRIuMAX". (%"PRIuMAX" expansions omitted)\n",
+		    (uintmax_t)n_shown + 1, n_omitted);
+	}
 }
 
 static void
