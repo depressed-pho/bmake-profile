@@ -149,6 +149,10 @@ record_reader__next(record_reader *rr)
 		r->data.var_assignment.line_no = record_reader__read_varuint(rr);
 		r->data.var_assignment.duration = record_reader__read_varuint(rr);
 		break;
+	case RT_VAR_EXPANSION:
+		r->data.var_expansion.line_no = record_reader__read_varuint(rr);
+		r->data.var_expansion.duration = record_reader__read_varuint(rr);
+		break;
 	default:
 		errx(1, "Unknown record type in `%s': %d", rr->in_path, type);
 	}
@@ -173,6 +177,8 @@ record__destroy(record *r)
 	case RT_END_INCLUDE:
 		break;
 	case RT_VAR_ASSIGNMENT:
+		break;
+	case RT_VAR_EXPANSION:
 		break;
 	default:
 		panic("Unknown record type: %d", r->type);

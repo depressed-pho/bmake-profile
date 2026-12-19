@@ -91,6 +91,13 @@
  * | 0x05 | varuint | varuint | varuint | varuint  |
  * +------+---------+---------+---------+----------+
  * where Duration is the time taken for the assignment in microseconds.
+ *
+ * Variable expansion:
+ * +------+---------+---------+---------+----------+
+ * | Type | Process |  Time   | LineNo  | Duration |
+ * +======+=========+=========+=========+==========+
+ * | 0x06 | varuint | varuint | varuint | varuint  |
+ * +------+---------+---------+---------+----------+
  */
 
 #include <errno.h>
@@ -114,6 +121,7 @@ typedef enum {
 	RT_BEGIN_INCLUDE,
 	RT_END_INCLUDE,
 	RT_VAR_ASSIGNMENT,
+	RT_VAR_EXPANSION,
 } RecordType;
 
 typedef struct {
@@ -132,6 +140,10 @@ typedef struct {
 			size_t lineNo;
 			uint_fast64_t duration;
 		} varAssignment;
+		struct {
+			size_t lineNo;
+			uint_fast64_t duration;
+		} varExpansion;
 	} data;
 } Record;
 
@@ -144,6 +156,7 @@ static pthread_cond_t recorderNotified = PTHREAD_COND_INITIALIZER;
 static bool shouldStop;
 static Deque writeQ;
 static Record lastAssignment;
+static Record lastExpansion;
 
 static void* Recorder_Main(void*);
 static void Header_Write(FILE *, Header *);
@@ -245,6 +258,7 @@ Profile_Init(void)
 	shouldStop = false;
 	Deque_Init(&writeQ, sizeof(Record));
 	lastAssignment.data.varAssignment.lineNo = 0;
+	lastExpansion.data.varExpansion.lineNo = 0;
 
 	/* Profiling is obviously very sensitive to timing, but we must
 	 * always flock(2) our output file because there are potentially
@@ -399,6 +413,45 @@ Profile_EndAssignment(void)
 	lastAssignment.data.varAssignment.lineNo = 0;
 }
 
+void
+Profile_BeginExpansion(unsigned lineNo)
+{
+	if (!opts.profile)
+		return;
+
+	/* Assert that there is no expansion going on at the moment. */
+	assert(lastExpansion.data.varExpansion.lineNo == 0);
+
+	Record_Init(&lastExpansion, RT_VAR_EXPANSION);
+	lastExpansion.data.varExpansion.lineNo = lineNo;
+}
+
+void
+Profile_EndExpansion(void)
+{
+	Record *rec;
+
+	if (!opts.profile)
+		return;
+
+	/* Assert that an expansion is going on. */
+	assert(lastExpansion.data.varExpansion.lineNo != 0);
+
+	lastExpansion.data.varExpansion.duration =
+	    Record_MeasureDuration(&lastExpansion);
+
+	pthread_mutex_lock(&mutex);
+
+	rec = Deque_PushBack(&writeQ);
+	memcpy(rec, &lastExpansion, sizeof(Record));
+
+	pthread_mutex_unlock(&mutex);
+	pthread_cond_signal(&recorderNotified);
+
+	/* The expansion is over. */
+	lastExpansion.data.varExpansion.lineNo = 0;
+}
+
 static void*
 Recorder_Main(void*)
 {
@@ -459,6 +512,11 @@ Record_WriteAndDestroy(FILE *out, Record *rec)
 	case RT_VAR_ASSIGNMENT:
 		Record_WriteVarUInt(out, rec->data.varAssignment.lineNo);
 		Record_WriteVarUInt(out, rec->data.varAssignment.duration);
+		break;
+
+	case RT_VAR_EXPANSION:
+		Record_WriteVarUInt(out, rec->data.varExpansion.lineNo);
+		Record_WriteVarUInt(out, rec->data.varExpansion.duration);
 		break;
 
 	default:

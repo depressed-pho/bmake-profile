@@ -78,4 +78,16 @@ void Profile_BeginAssignment(unsigned lineNo);
  */
 void Profile_EndAssignment(void);
 
+/*
+ * Record that a variable expansion (but not during an assignment) occured
+ * at lineNo of the current file. This has to be paired with
+ * Profile_EndExpansion().
+ */
+void Profile_BeginExpansion(unsigned lineNo);
+
+/*
+ * Record the end of the last variable expansion.
+ */
+void Profile_EndExpansion(void);
+
 #endif

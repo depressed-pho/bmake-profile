@@ -70,6 +70,15 @@ typedef struct assignment {
 static int assignment__cmp_time_spent(const assignment *a, const assignment *b);
 VECTOR_DEFINE(assigns, assignment, NULL);
 
+typedef struct expansion {
+	const char *path;
+	size_t line_no;
+	size_t num_expanded;
+	double time_spent;
+} expansion;
+static int expansion__cmp_time_spent(const expansion *a, const expansion *b);
+VECTOR_DEFINE(expands, expansion, NULL);
+
 typedef struct aggregate {
 	double total;
 	double avg;
@@ -81,6 +90,7 @@ struct report {
 	size_t num_procs;
 	VECTOR_OF(makefiles) *makefiles;
 	VECTOR_OF(assigns) *assigns;
+	VECTOR_OF(expands) *expands;
 };
 static void report__fmt_time(FILE *out, double secs);
 static void report__print_makefile_excerpt(
@@ -95,6 +105,7 @@ report *report__new(void)
 	rep->num_procs = 0;
 	rep->makefiles = vector__new(makefiles)();
 	rep->assigns = vector__new(assigns)();
+	rep->expands = vector__new(expands)();
 	return rep;
 }
 
@@ -102,6 +113,7 @@ void report__free(report *rep)
 {
 	vector__free(makefiles)(rep->makefiles);
 	vector__free(assigns)(rep->assigns);
+	vector__free(expands)(rep->expands);
 	free(rep);
 }
 
@@ -128,7 +140,7 @@ report__add_makefile(
 	vector__push_back(makefiles)(rep->makefiles, &mk);
 }
 
-void report__add_assignments(
+void report__add_assignment(
 	report *rep, const char *path, size_t line_no,
 	size_t num_assigned, double time_spent)
 {
@@ -142,6 +154,22 @@ void report__add_assignments(
 		.time_spent	= time_spent
 	};
 	vector__push_back(assigns)(rep->assigns, &as);
+}
+
+void report__add_expansion(
+	report *rep, const char *path, size_t line_no,
+	size_t num_expanded, double time_spent)
+{
+	assert(rep);
+	assert(path);
+
+	expansion exp = {
+		.path		= intern(path),
+		.line_no	= line_no,
+		.num_expanded	= num_expanded,
+		.time_spent	= time_spent
+	};
+	vector__push_back(expands)(rep->expands, &exp);
 }
 
 void
@@ -239,6 +267,38 @@ report__output(const report *rep, const char *path, double stddev_cutoff)
 			fprintf(out, "* (%"PRIuMAX" assignments omitted)\n", omitted_assigns);
 	}
 
+	if (vector__size(expands)(rep->expands) > 0) {
+		const aggregate agr_expands =
+		    aggregate_vector(
+			    vector__untype_const(rep->expands),
+			    offsetof(expansion, time_spent));
+		fprintf(out, "\n");
+		fprintf(out, "## The most troubled variable expansions\n");
+		fprintf(out, "\n");
+		fprintf(out, "Overall expansion time: ");
+		report__fmt_time(out, agr_expands.total);
+		fprintf(out, "\n");
+		fprintf(out, "\n");
+		vector__sort(expands)(rep->expands, &expansion__cmp_time_spent);
+		size_t omitted_expands = 0;
+		for (size_t i = 0; i < vector__size(expands)(rep->expands); i++) {
+			const expansion *exp = vector__get_const(expands)(rep->expands, i);
+			if (exp->time_spent < agr_expands.avg + stddev_cutoff * agr_expands.stddev) {
+				/* It's too boring to show from now on. Omit these. */
+				omitted_expands = vector__size(expands)(rep->expands) - i;
+				break;
+			}
+			fprintf(out, "* `%s`:%"PRIuMAX": expanded %"PRIuMAX" %s, spent ",
+			    exp->path, (uintmax_t)exp->line_no,
+			    exp->num_expanded, exp->num_expanded == 1 ? "time" : "times");
+			report__fmt_time(out, exp->time_spent);
+			fprintf(out, " (%.1f%%)\n", (exp->time_spent / agr_expands.total) * 100);
+			report__print_makefile_excerpt(out, exp->path, exp->line_no, 2);
+		}
+		if (omitted_expands > 0)
+			fprintf(out, "* (%"PRIuMAX" expansions omitted)\n", omitted_expands);
+	}
+
 	if (close_out)
 		fclose(out);
 }
@@ -250,6 +310,11 @@ makefile__cmp_excl_desc(const makefile *a, const makefile *b)
 }
 
 static int assignment__cmp_time_spent(const assignment *a, const assignment *b)
+{
+	return (int)copysign(1, b->time_spent - a->time_spent);
+}
+
+static int expansion__cmp_time_spent(const expansion *a, const expansion *b)
 {
 	return (int)copysign(1, b->time_spent - a->time_spent);
 }
@@ -302,7 +367,7 @@ report__fmt_time(FILE *out, double secs)
 		fprintf(out, "%.1fms", secs * 1000);
 	}
 	else {
-		fprintf(out, "%.0fus", secs * 1000 * 1000);
+		fprintf(out, "%.0fμs", secs * 1000 * 1000);
 	}
 }
 

@@ -104,26 +104,38 @@ HASHMAP_DEFINE(
 	__FPTRCAST(HASHMAP_HASH_KEY_OF(mstats), &hashmap__string_hash),
 	NULL, NULL);
 
-typedef struct assignment_loc {
+typedef struct source_loc {
 	const char *path;
 	size_t line_no;
-} assignment_loc;
-static bool assignment_loc__equal(const assignment_loc *a, const assignment_loc *b);
-static size_t assignment_loc__hash(const assignment_loc *loc, size_t seed);
+} source_loc;
+static bool source_loc__equal(const source_loc *a, const source_loc *b);
+static size_t source_loc__hash(const source_loc *loc, size_t seed);
+
 typedef struct assignment_stats {
 	size_t num_assigned;
 	double time_spent;
 } assignment_stats;
 HASHMAP_DEFINE(
-	assigns, assignment_loc, assignment_stats,
-	&assignment_loc__equal,
-	&assignment_loc__hash,
+	assigns, source_loc, assignment_stats,
+	&source_loc__equal,
+	&source_loc__hash,
+	NULL, NULL);
+
+typedef struct expansion_stats {
+	size_t num_expanded;
+	double time_spent;
+} expansion_stats;
+HASHMAP_DEFINE(
+	expands, source_loc, expansion_stats,
+	&source_loc__equal,
+	&source_loc__hash,
 	NULL, NULL);
 
 struct analyzer {
 	HASHMAP_OF(contexts) *contexts;
 	HASHMAP_OF(mstats) *mstats;
 	HASHMAP_OF(assigns) *assigns;
+	HASHMAP_OF(expands) *expands;
 	report *rep;
 };
 static void analyzer__got_begin_file(analyzer *ar, const record *r);
@@ -131,6 +143,7 @@ static void analyzer__got_end_file(analyzer *ar, const record *r);
 static void analyzer__got_begin_include(analyzer *ar, const record *r);
 static void analyzer__got_end_include(analyzer *ar, const record *r);
 static void analyzer__got_var_assignment(analyzer *ar, const record *r);
+static void analyzer__got_var_expansion(analyzer *ar, const record *r);
 
 analyzer *analyzer__new(void)
 {
@@ -139,6 +152,7 @@ analyzer *analyzer__new(void)
 	ar->contexts = hashmap__new(contexts)(HASHMAP_DEFAULT_LOAD_FACTOR);
 	ar->mstats = hashmap__new(mstats)(HASHMAP_DEFAULT_LOAD_FACTOR);
 	ar->assigns = hashmap__new(assigns)(HASHMAP_DEFAULT_LOAD_FACTOR);
+	ar->expands = hashmap__new(expands)(HASHMAP_DEFAULT_LOAD_FACTOR);
 	ar->rep = report__new();
 	return ar;
 }
@@ -148,6 +162,7 @@ void analyzer__free(analyzer *ar)
 	hashmap__free(contexts)(ar->contexts);
 	hashmap__free(mstats)(ar->mstats);
 	hashmap__free(assigns)(ar->assigns);
+	hashmap__free(expands)(ar->expands);
 	free(ar);
 }
 
@@ -169,6 +184,9 @@ analyzer__feed(analyzer *ar, const record *r)
 		break;
 	case RT_VAR_ASSIGNMENT:
 		analyzer__got_var_assignment(ar, r);
+		break;
+	case RT_VAR_EXPANSION:
+		analyzer__got_var_expansion(ar, r);
 		break;
 	default:
 		panic("Unknown record type: %d", r->type);
@@ -213,11 +231,21 @@ analyzer__report(const analyzer *ar)
 	for (HASHMAP_CONST_ITERATOR_OF(assigns) it = hashmap__const_iterator(assigns)(ar->assigns);
 	     !hashmap_const_iterator__is_end(assigns)(&it);
 	     hashmap_const_iterator__next(assigns)(&it)) {
-		const assignment_loc *loc = hashmap_const_iterator__key(assigns)(&it);
+		const source_loc *loc = hashmap_const_iterator__key(assigns)(&it);
 		const assignment_stats *ast = hashmap_const_iterator__value(assigns)(&it);
-		report__add_assignments(
+		report__add_assignment(
 			ar->rep, loc->path, loc->line_no,
 			ast->num_assigned, ast->time_spent);
+	}
+
+	for (HASHMAP_CONST_ITERATOR_OF(expands) it = hashmap__const_iterator(expands)(ar->expands);
+	     !hashmap_const_iterator__is_end(expands)(&it);
+	     hashmap_const_iterator__next(expands)(&it)) {
+		const source_loc *loc = hashmap_const_iterator__key(expands)(&it);
+		const expansion_stats *est = hashmap_const_iterator__value(expands)(&it);
+		report__add_expansion(
+			ar->rep, loc->path, loc->line_no,
+			est->num_expanded, est->time_spent);
 	}
 
 	return ar->rep;
@@ -267,12 +295,12 @@ static void makefile_stats__init(makefile_stats *mst)
 	mst->excl_load_time = 0;
 }
 
-static bool assignment_loc__equal(const assignment_loc *a, const assignment_loc *b)
+static bool source_loc__equal(const source_loc *a, const source_loc *b)
 {
 	return !strcmp(a->path, b->path) && a->line_no == b->line_no;
 }
 
-static size_t assignment_loc__hash(const assignment_loc *loc, size_t seed)
+static size_t source_loc__hash(const source_loc *loc, size_t seed)
 {
 	size_t hash = seed;
 	hash = fasthash_string(loc->path, hash);
@@ -477,7 +505,7 @@ analyzer__got_var_assignment(analyzer *ar, const record *r)
 		    (intmax_t)pid_of(r->process));
 
 	/* Now we can construct a location of variable assignment. */
-	assignment_loc loc = {
+	source_loc loc = {
 		.path = frame->path,
 		.line_no = r->data.var_assignment.line_no
 	};
@@ -497,4 +525,47 @@ analyzer__got_var_assignment(analyzer *ar, const record *r)
 	/* Now we can update the stats. */
 	ast->num_assigned++;
 	ast->time_spent += (double)r->data.var_assignment.duration / 1000 / 1000;
+}
+
+static void
+analyzer__got_var_expansion(analyzer *ar, const record *r)
+{
+	/* Obtain a per-process context for this process. It must always
+	 * exist.
+	 */
+	proc_ctx *ctx = hashmap__get(contexts)(ar->contexts, &r->process);
+	if (!ctx) {
+		errx(1, "Orphan RT_END_INCLUDE for pid %"PRIdMAX": the profiling output is corrupted",
+		    (intmax_t)pid_of(r->process));
+	}
+
+	/* Obtain the current frame on the stack. It must always exist. */
+	makefile_frame *frame;
+	if (vector__size(frames)(ctx->stack) > 0)
+		frame = vector__back(frames)(ctx->stack);
+	else
+		errx(1, "Unpaired RT_END_{FILE,INCLUDE} for pid %"PRIdMAX": the profiling output is corrupted",
+		    (intmax_t)pid_of(r->process));
+
+	/* Now we can construct a location of variable expansion. */
+	source_loc loc = {
+		.path = frame->path,
+		.line_no = r->data.var_assignment.line_no
+	};
+
+	/* Use that location to lookup an assignment stats. Create one if
+	 * it doesn't exist yet.
+	 */
+	expansion_stats *est = hashmap__get(expands)(ar->expands, &loc);
+	if (!est) {
+		expansion_stats tmp = {
+			.num_expanded = 0,
+			.time_spent = 0
+		};
+		est = hashmap__insert(expands)(ar->expands, &loc, &tmp);
+	}
+
+	/* Now we can update the stats. */
+	est->num_expanded++;
+	est->time_spent += (double)r->data.var_expansion.duration / 1000 / 1000;
 }

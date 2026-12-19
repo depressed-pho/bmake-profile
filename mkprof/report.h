@@ -36,7 +36,10 @@ void report__add_process(report *rep, double total_spent);
 void report__add_makefile(
 	report *rep, const char *path,
 	size_t num_loaded, double incl_load_time, double excl_load_time);
-void report__add_assignments(
+void report__add_assignment(
 	report *rep, const char *path, size_t line_no,
 	size_t num_assigned, double time_spent);
+void report__add_expansion(
+	report *rep, const char *path, size_t line_no,
+	size_t num_expanded, double time_spent);
 void report__output(const report *rep, const char *path, double stddev_cutoff);
