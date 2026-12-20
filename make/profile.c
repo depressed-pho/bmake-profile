@@ -36,7 +36,7 @@
  * | "bmake-prof" |  0x01   |
  * +--------------+---------+
  *
- * After that, any number of records follow. varuint is a variable-length
+ * After that, any number of records follow. VarUInt is a variable-length
  * litle-endian unsigned integer which is represented as follows:
  *
  * n <=     0x7F: 1xxxxxxx                   (1 octet)
@@ -48,31 +48,40 @@
  * +---------+------------------------+
  * | Length  |         Data           |
  * +=========+========================+
- * | varuint | (any number of octets) |
+ * | VarUInt | (any number of octets) |
  * +---------+------------------------+
  *
+ * Definition of a string:
+ * +------+---------+----------+--------+
+ * | Type | Process | StringID |  Data  |
+ * +======+=========+==========+========+
+ * | 0x01 | VarUInt | VarUInt  | string |
+ * +------+---------+----------+--------+
+ * StringID is scoped in "Process" which is an identifier that uniquely
+ * identifies a process. ID 0 is reserved for an empty string and cannot be
+ * defined. It is an error to redefine an existing string ID.
+ *
  * Beginning of the top-level makefile:
- * +------+-------------------+----------+
+ * +------+---------+---------+----------+
  * | Type | Process |  Time   | FilePath |
  * +======+=========+=========+==========+
- * | 0x01 | varuint | varuint |  string  |
+ * | 0x02 | VarUInt | VarUInt | StringID |
  * +------+---------+---------+----------+
- * where "Process" is an identifier that uniquely identifies a
- * process. "Time" is a monotonic wallclock time in microseconds with
+ * where "Time" is a monotonic wallclock time in microseconds with
  * unspecified epoch.
  *
  * End of the top-level makefile:
  * +------+---------+---------+
  * | Type | Process |  Time   |
  * +======+=========+=========+
- * | 0x02 | varuint | varuint |
+ * | 0x03 | VarUInt | VarUInt |
  * +------+---------+---------+
  *
  * Beginning of including a makefile:
  * +------+-------------------+---------+----------+
  * | Type | Process |  Time   | LineNo  | FilePath |
  * +======+=========+=========+=========+==========+
- * | 0x03 | varuint | varuint | varuint |  string  |
+ * | 0x04 | VarUInt | VarUInt | VarUInt | StringID |
  * +------+---------+---------+---------+----------+
  * where LineNo is the line number of the current file that had the
  * .include directive. FilePath is the file it included.
@@ -81,32 +90,32 @@
  * +------+---------+---------+
  * | Type | Process |  Time   |
  * +======+=========+=========+
- * | 0x04 | varuint | varuint |
+ * | 0x05 | VarUInt | VarUInt |
  * +------+---------+---------+
  *
  * Variable assignment:
- * +------+---------+---------+---------+---------+----------+
- * | Type | Process |  Time   | LineNo  | VarName | Duration |
- * +======+=========+=========+=========+=========+==========+
- * | 0x05 | varuint | varuint | varuint | string  | varuint  |
- * +------+---------+---------+---------+---------+----------+
+ * +------+---------+---------+---------+----------+----------+
+ * | Type | Process |  Time   | LineNo  | VarName  | Duration |
+ * +======+=========+=========+=========+==========+==========+
+ * | 0x06 | VarUInt | VarUInt | VarUInt | StringID | VarUInt  |
+ * +------+---------+---------+---------+----------+----------+
  * where Duration is the time taken for the assignment in microseconds.
  *
  * Variable expansion:
  * +------+---------+---------+----------+---------+----------+
  * | Type | Process |  Time   | FilePath | LineNo  | Duration |
  * +======+=========+=========+==========+=========+==========+
- * | 0x06 | varuint | varuint | string   | varuint | varuint  |
+ * | 0x07 | VarUInt | VarUInt | StringID | VarUInt | VarUInt  |
  * +------+---------+---------+----------+---------+----------+
  * where "FilePath" is empty when the expansion happened while parsing a
  * makefile, in which case the makefile should be derived from the context.
  *
  * Unused variable:
- * +------+---------+---------+----------+---------+---------+
- * | Type | Process |  Time   | FilePath | LineNo  | VarName |
- * +======+=========+=========+==========+=========+=========+
- * | 0x07 | varuint | varuint | string   | varuint | string  |
- * +------+---------+---------+----------+---------+---------+
+ * +------+---------+---------+----------+---------+----------+
+ * | Type | Process |  Time   | FilePath | LineNo  | VarName  |
+ * +======+=========+=========+==========+=========+==========+
+ * | 0x08 | VarUInt | VarUInt | StringID | VarUInt | StringID |
+ * +------+---------+---------+----------+---------+----------+
  */
 
 #include <errno.h>
@@ -118,6 +127,8 @@
 #include <time.h>
 
 #include "make.h"
+#include "buf.h"
+#include "hash.h"
 #include "profile.h"
 
 typedef struct {
@@ -125,7 +136,8 @@ typedef struct {
 } Header;
 
 typedef enum {
-	RT_BEGIN_FILE = 0x01,
+	RT_DEFINE_STRING = 0x01,
+	RT_BEGIN_FILE,
 	RT_END_FILE,
 	RT_BEGIN_INCLUDE,
 	RT_END_INCLUDE,
@@ -136,7 +148,6 @@ typedef enum {
 
 typedef struct {
 	RecordType type;
-	uint_fast64_t process;
 	uint_fast64_t time;
 	union {
 		struct {
@@ -179,10 +190,11 @@ static Record lastExpansion;
 static void* Recorder_Main(void*);
 static void Header_Write(FILE *, Header *);
 static void Header_Read(FILE *, const char *, Header *);
-static void Record_WriteAndDestroy(FILE *, Record *);
-static void Record_WriteCommonHeader(FILE *, Record *);
-static void Record_WriteString(FILE *, const char *);
-static void Record_WriteVarUInt(FILE *, uintmax_t);
+static void Record_WriteAndDestroy(FILE *, HashTable *, Record *);
+static void Record_WriteCommonHeader(Buffer *, Record *);
+static void Record_WriteString(Buffer *, const char *);
+static void Record_WriteStringID(FILE *, Buffer *, HashTable *, const char *);
+static void Record_WriteVarUInt(Buffer *, uintmax_t);
 
 static void
 Record_Init(Record *r, RecordType type)
@@ -190,7 +202,6 @@ Record_Init(Record *r, RecordType type)
 	struct timespec ts;
 
 	r->type = type;
-	r->process = process;
 
 	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
 		Punt("Can't get CLOCK_MONOTONIC: %s", strerror(errno));
@@ -512,6 +523,9 @@ Profile_UnusedVariable(const char *fName, unsigned lineNo, const char *varName)
 static void*
 Recorder_Main(void*)
 {
+	HashTable strings;
+	HashTable_Init(&strings);
+
 	pthread_mutex_lock(&mutex);
 	while (true) {
 		Record rec;
@@ -534,23 +548,32 @@ Recorder_Main(void*)
 		pthread_mutex_unlock(&mutex);
 
 		flock(fileno(profOut), LOCK_EX);
-		Record_WriteAndDestroy(profOut, &rec);
+		Record_WriteAndDestroy(profOut, &strings, &rec);
 		fflush(profOut);
 		flock(fileno(profOut), LOCK_UN);
 
 		pthread_mutex_lock(&mutex);
 	}
 	pthread_mutex_unlock(&mutex);
+
+	HashTable_Done(&strings);
 	return NULL;
 }
 
 static void
-Record_WriteAndDestroy(FILE *out, Record *rec)
+Record_WriteAndDestroy(FILE *out, HashTable *strings, Record *rec)
 {
-	Record_WriteCommonHeader(out, rec);
+	Buffer buf;
+	Buf_Init(&buf);
+
+	Record_WriteCommonHeader(&buf, rec);
 	switch (rec->type) {
+	case RT_DEFINE_STRING:
+		Punt("RT_DEFINE_STRING cannot be directly sent to the recorder thread");
+		break;
+
 	case RT_BEGIN_FILE:
-		Record_WriteString(out, rec->data.beginFile.fName);
+		Record_WriteStringID(out, &buf, strings, rec->data.beginFile.fName);
 		free(rec->data.beginFile.fName);
 		break;
 
@@ -558,8 +581,8 @@ Record_WriteAndDestroy(FILE *out, Record *rec)
 		break;
 
 	case RT_BEGIN_INCLUDE:
-		Record_WriteVarUInt(out, rec->data.beginInclude.lineNo);
-		Record_WriteString(out, rec->data.beginInclude.fName);
+		Record_WriteVarUInt(&buf, rec->data.beginInclude.lineNo);
+		Record_WriteStringID(out, &buf, strings, rec->data.beginInclude.fName);
 		free(rec->data.beginInclude.fName);
 		break;
 
@@ -567,35 +590,38 @@ Record_WriteAndDestroy(FILE *out, Record *rec)
 		break;
 
 	case RT_VAR_ASSIGNMENT:
-		Record_WriteVarUInt(out, rec->data.varAssignment.lineNo);
-		Record_WriteString(out, rec->data.varAssignment.varName);
+		Record_WriteVarUInt(&buf, rec->data.varAssignment.lineNo);
+		Record_WriteStringID(out, &buf, strings, rec->data.varAssignment.varName);
 		free(rec->data.varAssignment.varName);
-		Record_WriteVarUInt(out, rec->data.varAssignment.duration);
+		Record_WriteVarUInt(&buf, rec->data.varAssignment.duration);
 		break;
 
 	case RT_VAR_EXPANSION:
 		if (rec->data.varExpansion.fName) {
-			Record_WriteString(out, rec->data.varExpansion.fName);
+			Record_WriteStringID(out, &buf, strings, rec->data.varExpansion.fName);
 			free(rec->data.varExpansion.fName);
 		}
 		else {
-			Record_WriteString(out, "");
+			Record_WriteStringID(out, &buf, strings, "");
 		}
-		Record_WriteVarUInt(out, rec->data.varExpansion.lineNo);
-		Record_WriteVarUInt(out, rec->data.varExpansion.duration);
+		Record_WriteVarUInt(&buf, rec->data.varExpansion.lineNo);
+		Record_WriteVarUInt(&buf, rec->data.varExpansion.duration);
 		break;
 
 	case RT_UNUSED_VARIABLE:
-		Record_WriteString(out, rec->data.unusedVar.fName);
+		Record_WriteStringID(out, &buf, strings, rec->data.unusedVar.fName);
 		free(rec->data.unusedVar.fName);
-		Record_WriteVarUInt(out, rec->data.unusedVar.lineNo);
-		Record_WriteString(out, rec->data.unusedVar.varName);
+		Record_WriteVarUInt(&buf, rec->data.unusedVar.lineNo);
+		Record_WriteStringID(out, &buf, strings, rec->data.unusedVar.varName);
 		free(rec->data.unusedVar.varName);
 		break;
 
 	default:
 		Punt("Unknown record type: %d", rec->type);
 	}
+
+	fwrite(buf.data, 1, buf.len, out);
+	Buf_Done(&buf);
 }
 
 static void
@@ -612,25 +638,52 @@ Header_Read(FILE *in, const char *fName, Header *hd)
 }
 
 static void
-Record_WriteCommonHeader(FILE *out, Record *rec)
+Record_WriteCommonHeader(Buffer *buf, Record *rec)
 {
-	putc_unlocked(rec->type, out);
-	Record_WriteVarUInt(out, rec->process);
-	Record_WriteVarUInt(out, rec->time - epoch);
+	Buf_AddByte(buf, (char)rec->type);
+	Record_WriteVarUInt(buf, process);
+	Record_WriteVarUInt(buf, rec->time - epoch);
 }
 
 static void
-Record_WriteString(FILE *out, const char *str) {
-	Record_WriteVarUInt(out, strlen(str));
-	fputs(str, out);
+Record_WriteString(Buffer *buf, const char *str) {
+	Record_WriteVarUInt(buf, strlen(str));
+	Buf_AddStr(buf, str);
 }
 
 static void
-Record_WriteVarUInt(FILE *out, uintmax_t n)
+Record_WriteStringID(FILE *out, Buffer *buf, HashTable *strings, const char *str) {
+	if (str[0] == '\0') {
+		Record_WriteVarUInt(buf, 0);
+	}
+	else {
+		void *id = HashTable_FindValue(strings, str);
+
+		if (id == NULL) {
+			Buffer tmp;
+
+			id = (void *)((uintptr_t)strings->numEntries + 1);
+			HashTable_Set(strings, str, id);
+
+			Buf_Init(&tmp);
+			Buf_AddByte(&tmp, (char)RT_DEFINE_STRING);
+			Record_WriteVarUInt(&tmp, process);
+			Record_WriteVarUInt(&tmp, (uintptr_t)id);
+			Record_WriteString(&tmp, str);
+			fwrite(tmp.data, 1, tmp.len, out);
+			Buf_Done(&tmp);
+		}
+
+		Record_WriteVarUInt(buf, (uintptr_t)id);
+	}
+}
+
+static void
+Record_WriteVarUInt(Buffer *buf, uintmax_t n)
 {
 	while (n > 0x7F) {
-		putc_unlocked((int)(0x80 | (n & 0x7F)), out);
+		Buf_AddByte(buf, (char)(0x80 | (n & 0x7F)));
 		n >>= 7;
 	}
-	putc_unlocked((int)n, out);
+	Buf_AddByte(buf, (char)n);
 }

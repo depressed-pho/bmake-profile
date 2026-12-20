@@ -32,7 +32,8 @@
 #include <stdint.h>
 
 typedef enum record_type {
-	RT_BEGIN_FILE = 0x01,
+	RT_DEFINE_STRING = 0x01,
+	RT_BEGIN_FILE,
 	RT_END_FILE,
 	RT_BEGIN_INCLUDE,
 	RT_END_INCLUDE,
@@ -47,26 +48,30 @@ typedef struct record {
 	uint_fast64_t time;
 	union {
 		struct {
-			char *path;
+			uint_fast64_t id;
+			char *str;
+		} define_str;
+		struct {
+			uint_fast64_t path;
 		} begin_file;
 		struct {
 			size_t line_no;
-			char *path;
+			uint_fast64_t path;
 		} begin_include;
 		struct {
 			size_t line_no;
-			char *var_name;
+			uint_fast64_t var_name;
 			uint_fast64_t duration;
 		} var_assignment;
 		struct {
-			char *path;
+			uint_fast64_t path;
 			size_t line_no;
 			uint_fast64_t duration;
 		} var_expansion;
 		struct {
-			char *path;
+			uint_fast64_t path;
 			size_t line_no;
-			char *var_name;
+			uint_fast64_t var_name;
 		} unused_var;
 	} data;
 } record;

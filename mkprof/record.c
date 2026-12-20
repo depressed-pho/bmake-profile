@@ -132,42 +132,41 @@ record_reader__next(record_reader *rr)
 	record *r = &rr->last_rec;
 	r->type = (uint8_t)type;
 	r->process = record_reader__read_varuint(rr);
-	r->time = record_reader__read_varuint(rr);
+	if (type == RT_DEFINE_STRING)
+		r->time = (uint_fast64_t)-1;
+	else
+		r->time = record_reader__read_varuint(rr);
+
 	switch (r->type) {
+	case RT_DEFINE_STRING:
+		r->data.define_str.id = record_reader__read_varuint(rr);
+		r->data.define_str.str = record_reader__read_string(rr);
+		break;
 	case RT_BEGIN_FILE:
-		r->data.begin_file.path = record_reader__read_string(rr);
+		r->data.begin_file.path = record_reader__read_varuint(rr);
 		break;
 	case RT_END_FILE:
 		break;
 	case RT_BEGIN_INCLUDE:
 		r->data.begin_include.line_no = record_reader__read_varuint(rr);
-		r->data.begin_include.path = record_reader__read_string(rr);
+		r->data.begin_include.path = record_reader__read_varuint(rr);
 		break;
 	case RT_END_INCLUDE:
 		break;
 	case RT_VAR_ASSIGNMENT:
 		r->data.var_assignment.line_no = record_reader__read_varuint(rr);
-		r->data.var_assignment.var_name = record_reader__read_string(rr);
+		r->data.var_assignment.var_name = record_reader__read_varuint(rr);
 		r->data.var_assignment.duration = record_reader__read_varuint(rr);
 		break;
 	case RT_VAR_EXPANSION:
-		{
-			char *path = record_reader__read_string(rr);
-			if (strlen(path) > 0) {
-				r->data.var_expansion.path = path;
-			}
-			else {
-				free(path);
-				r->data.var_expansion.path = NULL;
-			}
-		}
+		r->data.var_expansion.path = record_reader__read_varuint(rr);
 		r->data.var_expansion.line_no = record_reader__read_varuint(rr);
 		r->data.var_expansion.duration = record_reader__read_varuint(rr);
 		break;
 	case RT_UNUSED_VARIABLE:
-		r->data.unused_var.path = record_reader__read_string(rr);
+		r->data.unused_var.path = record_reader__read_varuint(rr);
 		r->data.unused_var.line_no = record_reader__read_varuint(rr);
-		r->data.unused_var.var_name = record_reader__read_string(rr);
+		r->data.unused_var.var_name = record_reader__read_varuint(rr);
 		break;
 	default:
 		errx(1, "Unknown record type in `%s': %d", rr->in_path, type);
@@ -182,25 +181,16 @@ record__destroy(record *r)
 {
 	switch (r->type)
 	{
+	case RT_DEFINE_STRING:
+		free(r->data.define_str.str);
+		break;
 	case RT_BEGIN_FILE:
-		free(r->data.begin_file.path);
-		break;
 	case RT_END_FILE:
-		break;
 	case RT_BEGIN_INCLUDE:
-		free(r->data.begin_include.path);
-		break;
 	case RT_END_INCLUDE:
-		break;
 	case RT_VAR_ASSIGNMENT:
-		free(r->data.var_assignment.var_name);
-		break;
 	case RT_VAR_EXPANSION:
-		free(r->data.var_expansion.path);
-		break;
 	case RT_UNUSED_VARIABLE:
-		free(r->data.unused_var.path);
-		free(r->data.unused_var.var_name);
 		break;
 	default:
 		panic("Unknown record type: %d", r->type);

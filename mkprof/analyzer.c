@@ -51,6 +51,15 @@ pid_of(uint_fast64_t process)
 	return (pid_t)(process >> 32);
 }
 
+HASHMAP_DEFINE(
+	strings, uint_fast64_t, const char * /* interned */,
+	&hashmap__uint_fast64_equal,
+	&hashmap__uint_fast64_hash,
+	&hashmap__uint_fast64_destroy,
+	NULL);
+static const char *string_table__get(
+	uint_fast64_t process, const HASHMAP_OF(strings) *strings, uint_fast64_t id);
+
 /* We maintain a stack of makefile inclusion for each process. */
 typedef struct makefile_frame {
 	const char *path; /* path to makefile */
@@ -58,17 +67,20 @@ typedef struct makefile_frame {
 	uint_fast64_t resumed_at;
 	uint_fast64_t suspended_at;
 } makefile_frame;
-static void makefile_frame__init(makefile_frame *frame, const record *r);
-static void makefile_frame__destroy(makefile_frame *frame);
-VECTOR_DEFINE(frames, makefile_frame, &makefile_frame__destroy);
+static void makefile_frame__init(
+	makefile_frame *frame, const HASHMAP_OF(strings) *strings, const record *r);
+VECTOR_DEFINE(frames, makefile_frame, NULL);
 
 /* Per-process context */
 typedef struct proc_ctx {
+	uint_fast64_t process;
 	uint_fast64_t total_spent;
+	HASHMAP_OF(strings) *strings;
 	VECTOR_OF(frames) *stack;
 } proc_ctx;
-static void proc_ctx__init(proc_ctx *ctx);
+static void proc_ctx__init(proc_ctx *ctx, uint_fast64_t process);
 static void proc_ctx__destroy(proc_ctx *ctx);
+static const char *proc_ctx__get_string(const proc_ctx *ctx, uint_fast64_t id);
 HASHMAP_DEFINE(
 	contexts, uint_fast64_t, proc_ctx,
 	&hashmap__uint_fast64_equal,
@@ -153,6 +165,7 @@ struct analyzer {
 	HASHSET_OF(variables) *unused_vars;
 	report *rep;
 };
+static void analyzer__got_define_str(analyzer *ar, const record *r);
 static void analyzer__got_begin_file(analyzer *ar, const record *r);
 static void analyzer__got_end_file(analyzer *ar, const record *r);
 static void analyzer__got_begin_include(analyzer *ar, const record *r);
@@ -188,6 +201,9 @@ void
 analyzer__feed(analyzer *ar, const record *r)
 {
 	switch (r->type) {
+	case RT_DEFINE_STRING:
+		analyzer__got_define_str(ar, r);
+		break;
 	case RT_BEGIN_FILE:
 		analyzer__got_begin_file(ar, r);
 		break;
@@ -273,15 +289,34 @@ analyzer__report(const analyzer *ar)
 	return ar->rep;
 }
 
-static void
-makefile_frame__init(makefile_frame *frame, const record *r)
+static const char *
+string_table__get(
+	uint_fast64_t process, const HASHMAP_OF(strings) *strings, uint_fast64_t id)
+{
+	if (id == 0) {
+		return "";
+	}
+	else {
+		const __typeof__(const char *) *str =
+		    hashmap__get_const(strings)(strings, &id);
+
+		if (str)
+			return *str;
+		else
+			errx(1, "Undefined string ID %"PRIuMAX" for pid %"PRIuMAX": the profiling output is corrupted",
+			    (uintmax_t)id, (uintmax_t)pid_of(process));
+	}
+}
+
+static void makefile_frame__init(
+	makefile_frame *frame, const HASHMAP_OF(strings) *strings, const record *r)
 {
 	switch (r->type) {
 	case RT_BEGIN_FILE:
-		frame->path = intern(r->data.begin_file.path);
+		frame->path = string_table__get(r->process, strings, r->data.begin_file.path);
 		break;
 	case RT_BEGIN_INCLUDE:
-		frame->path = intern(r->data.begin_include.path);
+		frame->path = string_table__get(r->process, strings, r->data.begin_include.path);
 		break;
 	default:
 		/* Should not reach here. */
@@ -293,21 +328,25 @@ makefile_frame__init(makefile_frame *frame, const record *r)
 }
 
 static void
-makefile_frame__destroy(makefile_frame *frame)
+proc_ctx__init(proc_ctx *ctx, uint_fast64_t process)
 {
-}
-
-static void
-proc_ctx__init(proc_ctx *ctx)
-{
+	ctx->process = process;
 	ctx->total_spent = 0;
+	ctx->strings = hashmap__new(strings)(HASHMAP_DEFAULT_LOAD_FACTOR);
 	ctx->stack = vector__new(frames)();
 }
 
 static void
 proc_ctx__destroy(proc_ctx *ctx)
 {
+	hashmap__free(strings)(ctx->strings);
 	vector__free(frames)(ctx->stack);
+}
+
+static const char *
+proc_ctx__get_string(const proc_ctx *ctx, uint_fast64_t id)
+{
+	return string_table__get(ctx->process, ctx->strings, id);
 }
 
 static void makefile_stats__init(makefile_stats *mst)
@@ -347,6 +386,34 @@ static size_t source_loc__hash(const source_loc *loc, size_t seed)
 }
 
 static void
+analyzer__got_define_str(analyzer *ar, const record *r)
+{
+	/* Obtain a per-process context for this process, or create one.
+	 */
+	proc_ctx *ctx = hashmap__get(contexts)(ar->contexts, &r->process);
+	if (!ctx) {
+		uint_fast64_t key = r->process;
+		proc_ctx val;
+		proc_ctx__init(&val, r->process);
+		ctx = hashmap__insert(contexts)(ar->contexts, &key, &val).value;
+	}
+
+	/* Define a string for this process. */
+	if (r->data.define_str.id == 0) {
+		errx(1, "Forbidden RT_DEFINE_STRING for ID 0 was found: the profiling output is corrupted");
+	}
+	else if (hashmap__contains(strings)(ctx->strings, &r->data.define_str.id)) {
+		errx(1, "Redefinition of string ID %"PRIuMAX" for pid %"PRIuMAX": the profiling output is corrupted",
+		    (uintmax_t)r->data.define_str.id, (uintmax_t)pid_of(r->process));
+	}
+	else {
+		uint_fast64_t key = r->data.define_str.id;
+		const char* val = intern(r->data.define_str.str);
+		hashmap__insert(strings)(ctx->strings, &key, &val);
+	}
+}
+
+static void
 analyzer__got_begin_file(analyzer *ar, const record *r)
 {
 	/* Obtain a per-process context for this process, or create one.
@@ -355,22 +422,21 @@ analyzer__got_begin_file(analyzer *ar, const record *r)
 	if (!ctx) {
 		uint_fast64_t key = r->process;
 		proc_ctx val;
-		proc_ctx__init(&val);
+		proc_ctx__init(&val, r->process);
 		ctx = hashmap__insert(contexts)(ar->contexts, &key, &val).value;
 	}
 
 	/* Push a root frame on the stack. */
 	makefile_frame frame;
-	makefile_frame__init(&frame, r);
+	makefile_frame__init(&frame, ctx->strings, r);
 	vector__push_back(frames)(ctx->stack, &frame);
 
 	/* Create a makefile_stats for this makefile if we haven't seen it
 	 * before.
 	 */
-	if (!hashmap__contains(mstats)(ar->mstats,
-		(const char * const *)&r->data.begin_file.path)) {
-
-		const char *key = intern(r->data.begin_file.path);
+	const char *path = proc_ctx__get_string(ctx, r->data.begin_file.path);
+	if (!hashmap__contains(mstats)(ar->mstats, &path)) {
+		const char *key = proc_ctx__get_string(ctx, r->data.begin_file.path);
 		makefile_stats mst;
 		makefile_stats__init(&mst);
 		hashmap__insert(mstats)(ar->mstats, &key, &mst);
@@ -460,16 +526,15 @@ static void analyzer__got_begin_include(analyzer *ar, const record *r)
 
 	/* Push a new frame on the stack. */
 	makefile_frame next_fr;
-	makefile_frame__init(&next_fr, r);
+	makefile_frame__init(&next_fr, ctx->strings, r);
 	vector__push_back(frames)(ctx->stack, &next_fr);
 
 	/* Create a makefile_stats for this makefile if we haven't seen it
 	 * before.
 	 */
-	if (!hashmap__contains(mstats)(ar->mstats,
-		(const char * const *)&r->data.begin_include.path)) {
-
-		const char *key = intern(r->data.begin_include.path);
+	const char *path = proc_ctx__get_string(ctx, r->data.begin_include.path);
+	if (!hashmap__contains(mstats)(ar->mstats, &path)) {
+		const char *key = proc_ctx__get_string(ctx, r->data.begin_include.path);
 		makefile_stats mst;
 		makefile_stats__init(&mst);
 		hashmap__insert(mstats)(ar->mstats, &key, &mst);
@@ -546,7 +611,7 @@ analyzer__got_var_assignment(analyzer *ar, const record *r)
 	variable_loc loc = {
 		.path = frame->path,
 		.line_no = r->data.var_assignment.line_no,
-		.var_name = intern(r->data.var_assignment.var_name)
+		.var_name = proc_ctx__get_string(ctx, r->data.var_assignment.var_name)
 	};
 
 	/* Use that location to lookup an assignment stats. Create one if
@@ -569,18 +634,18 @@ analyzer__got_var_assignment(analyzer *ar, const record *r)
 static void
 analyzer__got_var_expansion(analyzer *ar, const record *r)
 {
-	const char *path = r->data.var_expansion.path;
+	/* Obtain a per-process context for this process. It must always
+	 * exist.
+	 */
+	proc_ctx *ctx = hashmap__get(contexts)(ar->contexts, &r->process);
+	if (!ctx) {
+		errx(1, "Orphan RT_END_INCLUDE for pid %"PRIdMAX": the profiling output is corrupted",
+		    (intmax_t)pid_of(r->process));
+	}
 
-	if (!path) {
-		/* Obtain a per-process context for this process. It must always
-		 * exist.
-		 */
-		proc_ctx *ctx = hashmap__get(contexts)(ar->contexts, &r->process);
-		if (!ctx) {
-			errx(1, "Orphan RT_END_INCLUDE for pid %"PRIdMAX": the profiling output is corrupted",
-			    (intmax_t)pid_of(r->process));
-		}
+	const char *path = proc_ctx__get_string(ctx, r->data.var_expansion.path);
 
+	if (path[0] == '\0') {
 		/* Obtain the current frame on the stack. It must always exist. */
 		makefile_frame *frame;
 		if (vector__size(frames)(ctx->stack) > 0)
@@ -618,10 +683,19 @@ analyzer__got_var_expansion(analyzer *ar, const record *r)
 static void
 analyzer__got_unused_var(analyzer *ar, const record *r)
 {
+	/* Obtain a per-process context for this process. It must always
+	 * exist.
+	 */
+	proc_ctx *ctx = hashmap__get(contexts)(ar->contexts, &r->process);
+	if (!ctx) {
+		errx(1, "Orphan RT_END_INCLUDE for pid %"PRIdMAX": the profiling output is corrupted",
+		    (intmax_t)pid_of(r->process));
+	}
+
 	variable_loc loc = {
-		.path = intern(r->data.unused_var.path),
+		.path = proc_ctx__get_string(ctx, r->data.unused_var.path),
 		.line_no = r->data.unused_var.line_no,
-		.var_name = intern(r->data.unused_var.var_name)
+		.var_name = proc_ctx__get_string(ctx, r->data.unused_var.var_name)
 	};
 	hashset__insert(variables)(ar->unused_vars, &loc);
 }
