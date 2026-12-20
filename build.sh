@@ -18,6 +18,7 @@ case "${1:-}" in
         ;;
     pkgsrc)
         rm -f mkprof.out
+        size_limit=$((128 * 1024 * 1024)) # Abort when the output exceeds 128 MiB.
         MAKE_PROF_OUTPUT="$(pwd)/mkprof.out"; export MAKE_PROF_OUTPUT
         find "$PKGSRCDIR" \( -path "$PKGSRCDIR/wip" -prune \) -o \
              -maxdepth 3 -mindepth 3 -name "Makefile" |
@@ -25,6 +26,9 @@ case "${1:-}" in
                 dir="${f%/*}"
                 printf 'x:\n\t@echo ${PKGPATH:Q}' | \
                     ./make/make -p -C "$dir" -f "Makefile" -f - x
+                if [ $(stat -f '%z' mkprof.out) -ge $size_limit ]; then
+                    break
+                fi
             done
         ./mkprof/mkprof
 esac
