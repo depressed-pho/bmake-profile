@@ -166,6 +166,7 @@ typedef struct {
 
 static FILE *profOut = NULL;
 static uint_fast64_t process;
+static uint_fast64_t epoch;
 static pthread_t recorderThr;
 
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -271,6 +272,17 @@ Profile_Init(void)
 		process =
 		    (((uint_fast64_t)getpid() & pid_mask) << 32) |
 		    ((uint_fast64_t)random() & 0xFFFFFFFF);
+	}
+	/* The epoch of timestamps is unspecified, which means it can be
+	 * now. This greatly reduces the number of octets required to
+	 * represent them.
+	 */
+	{
+		struct timespec ts;
+		if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+			Punt("Can't get CLOCK_MONOTONIC: %s", strerror(errno));
+		epoch = (uint_fast64_t)ts.tv_sec * 1000 * 1000 +
+		    (uint_fast64_t)ts.tv_nsec / 1000;
 	}
 	shouldStop = false;
 	Deque_Init(&writeQ, sizeof(Record));
@@ -604,7 +616,7 @@ Record_WriteCommonHeader(FILE *out, Record *rec)
 {
 	putc_unlocked(rec->type, out);
 	Record_WriteVarUInt(out, rec->process);
-	Record_WriteVarUInt(out, rec->time);
+	Record_WriteVarUInt(out, rec->time - epoch);
 }
 
 static void
