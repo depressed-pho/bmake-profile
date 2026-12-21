@@ -23,3 +23,67 @@
 .\" CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
 .\" ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 .\" POSSIBILITY OF SUCH DAMAGE.
+.Dd December 21, 2026
+.Dt MKPROF 1
+.Os
+.Sh NAME
+.Nm mkprof
+.Nd display make(1) profiling data
+.Sh SYNOPSIS
+.Nm
+.Op Fl h
+.Op Fl o Ar FILE
+.Op FILE
+.Sh DESCRIPTION
+.Nm
+analyzes and formats profiling data collected by
+.Xr make Fl p .
+The data contains time spent for loading makefiles, assigning, and
+expanding variables.
+.Pp
+.Nm
+reads
+.Pa mkprof.out
+in the current directory by default. If an argument
+.Ar FILE
+is given, it instead reads that file. If the value of
+.Ar FILE
+is
+.Ql - ,
+.Nm
+reads the standard input.
+.Pp
+.Nm
+formats profiling data in the
+.Lk https://daringfireball.net/projects/markdown/ Markdown format .
+It should be readable enough for humans, but there are also several tools
+that can render Markdown on the terminal, such as
+.Lk https://github.com/charmbracelet/glow Glow .
+.Pp
+The options are as follows:
+.Bl -tag -width "Fl o Ar FILE"
+.It Fl h
+Print command line usage.
+.It Fl o Ar FILE
+Write a report to the given
+.Ar FILE .
+.Nm
+outputs reports to the standard output by default.
+.Sh EXIT STATUS
+.Nm
+exits with 0 on success, and >0 if an error occurs.
+.Sh SEE ALSO
+.Xr make 1
+.Sh AUTHORS
+.An "PHO" Aq Mt pho@NetBSD.org
+initially implemented
+.Ic make Fl p
+and
+.Nm ,
+and wrote this manual page.
+.Sh BUGS
+.Ic make Fl p
+sometimes produces a truncated output, causing
+.Nm
+to error out. It is presumably some kind of race condition, but the exact
+cause is unknown.

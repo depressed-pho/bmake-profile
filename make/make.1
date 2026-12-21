@@ -37,7 +37,7 @@
 .Nd maintain program dependencies
 .Sh SYNOPSIS
 .Nm
-.Op Fl BeikNnqrSstWwX
+.Op Fl BeikNnpqrSstWwX
 .Op Fl C Ar directory
 .Op Fl D Ar variable
 .Op Fl d Ar flags
@@ -357,6 +357,28 @@ Display the commands that would have been executed,
 but do not actually execute any of them;
 useful for debugging top-level makefiles
 without descending into subdirectories.
+.It Fl p
+Enable profiling mode. In this mode,
+.Nm
+creates a file named
+.Pa mkprof.out
+under
+.Va .OBJDIR
+which can later be analyzed using
+.Xr mkprof 1 .
+See also
+.Ev MAKE_PROF_OUTPUT .
+.Pp
+Sub-make processes, including ones spwned via
+.Fl j
+option, will all collects profiling data and writes them to the same
+file. As a consequence, separate invocations of
+.Nm Fl p
+do not overwrite an existing
+.Pa mkprof.out
+but they only append data to it, so the user may need to delete the file
+before running
+.Nm Fl p .
 .It Fl q
 Do not execute any commands,
 instead exit 0 if the specified targets are up to date, and 1 otherwise.
@@ -2713,6 +2735,7 @@ uses the following environment variables, if they exist:
 .Ev MAKEOBJDIR ,
 .Ev MAKEOBJDIRPREFIX ,
 .Ev MAKESYSPATH ,
+.Ev MAKE_PROF_OUTPUT ,
 .Ev MAKE_STACK_TRACE ,
 .Ev PWD ,
 and
@@ -2733,6 +2756,14 @@ very early and the
 target is used to reset
 .Sq Va .OBJDIR ,
 there may be unexpected side effects.
+.Pp
+Setting
+.Ev MAKE_PROF_OUTPUT
+affects the path to the file produced by
+.Nm Fl p .
+When the variable is set, it is interpreted as a full path to the file to
+write profiling data to, ignoring
+.Va .OBJDIR .
 .Pp
 If the
 .Ev MAKE_STACK_TRACE
@@ -3117,7 +3148,8 @@ Basic use of suffix rules (for files only in the current directory,
 not trying to chain transformations together, etc.) is also reasonably
 portable.
 .Sh SEE ALSO
-.Xr mkdep 1
+.Xr mkdep 1 ,
+.Xr mkprof 1
 .\" .Sh STANDARDS
 .Sh HISTORY
 A
