@@ -446,8 +446,11 @@ report__fmt_time(FILE *out, double secs)
 	else if (secs >= 1.0 / 1000.0) {
 		fprintf(out, "%.1fms", secs * 1000);
 	}
+	else if (secs >= 1.0 / 1000.0 / 1000.0) {
+		fprintf(out, "%.1fμs", secs * 1000 * 1000);
+	}
 	else {
-		fprintf(out, "%.0fμs", secs * 1000 * 1000);
+		fprintf(out, "%.0fns", secs * 1000 * 1000 * 1000);
 	}
 }
 

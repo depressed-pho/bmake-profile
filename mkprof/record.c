@@ -59,6 +59,7 @@ static void record__destroy(record *r);
 static file_header record_reader__read_header(record_reader *rr);
 static uint8_t record_reader__read_uint8(record_reader *rr);
 static uint_fast64_t record_reader__read_varuint(record_reader *rr);
+static struct timespec record_reader__read_timespec(record_reader *rr);
 static char *record_reader__read_string(record_reader *rr);
 
 record_reader *
@@ -133,9 +134,9 @@ record_reader__next(record_reader *rr)
 	r->type = (uint8_t)type;
 	r->process = record_reader__read_varuint(rr);
 	if (type == RT_DEFINE_STRING)
-		r->time = (uint_fast64_t)-1;
+		r->time = (struct timespec) {.tv_sec = 0, .tv_nsec = 0};
 	else
-		r->time = record_reader__read_varuint(rr);
+		r->time = record_reader__read_timespec(rr);
 
 	switch (r->type) {
 	case RT_DEFINE_STRING:
@@ -156,12 +157,12 @@ record_reader__next(record_reader *rr)
 	case RT_VAR_ASSIGNMENT:
 		r->data.var_assignment.line_no = record_reader__read_varuint(rr);
 		r->data.var_assignment.var_name = record_reader__read_varuint(rr);
-		r->data.var_assignment.duration = record_reader__read_varuint(rr);
+		r->data.var_assignment.duration = record_reader__read_timespec(rr);
 		break;
 	case RT_VAR_EXPANSION:
 		r->data.var_expansion.path = record_reader__read_varuint(rr);
 		r->data.var_expansion.line_no = record_reader__read_varuint(rr);
-		r->data.var_expansion.duration = record_reader__read_varuint(rr);
+		r->data.var_expansion.duration = record_reader__read_timespec(rr);
 		break;
 	case RT_UNUSED_VARIABLE:
 		r->data.unused_var.path = record_reader__read_varuint(rr);
@@ -227,6 +228,17 @@ record_reader__read_varuint(record_reader *rr)
 			break;
 	}
 	return n;
+}
+
+static struct timespec
+record_reader__read_timespec(record_reader *rr)
+{
+	const uint_fast64_t s = record_reader__read_varuint(rr);
+	const uint_fast64_t ns = record_reader__read_varuint(rr);
+	return (struct timespec) {
+		.tv_sec = (time_t)s,
+		.tv_nsec = (long)ns
+	};
 }
 
 static char *

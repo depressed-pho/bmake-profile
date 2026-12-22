@@ -44,12 +44,21 @@
  * n <= 0x1FFFFF: 1xxxxxxx 0xxxxxxx 0xxxxxxx (3 octets)
  * ...
  *
- * Strings are represented as follows:
+ * String is represented as follows:
  * +---------+------------------------+
  * | Length  |         Data           |
  * +=========+========================+
  * | VarUInt | (any number of octets) |
  * +---------+------------------------+
+ *
+ * TimeStamp and Duration are both represented as follows:
+ * +---------+----------+
+ * |  Secs   | NanoSecs |
+ * +=========+==========+
+ * | VarUInt | VarUInt  |
+ * +---------+----------+
+ * TimeStamp is a monotonic wallclock time since an unspecified epoch,
+ * represented as a pair of seconds and nanoseconds.
  *
  * Definition of a string:
  * +------+---------+----------+--------+
@@ -62,60 +71,58 @@
  * defined. It is an error to redefine an existing string ID.
  *
  * Beginning of the top-level makefile:
- * +------+---------+---------+----------+
- * | Type | Process |  Time   | FilePath |
- * +======+=========+=========+==========+
- * | 0x02 | VarUInt | VarUInt | StringID |
- * +------+---------+---------+----------+
- * where "Time" is a monotonic wallclock time in microseconds with
- * unspecified epoch.
+ * +------+---------+-----------+----------+
+ * | Type | Process |   Time    | FilePath |
+ * +======+=========+===========+==========+
+ * | 0x02 | VarUInt | TimeStamp | StringID |
+ * +------+---------+-----------+----------+
  *
  * End of the top-level makefile:
- * +------+---------+---------+
- * | Type | Process |  Time   |
- * +======+=========+=========+
- * | 0x03 | VarUInt | VarUInt |
- * +------+---------+---------+
+ * +------+---------+-----------+
+ * | Type | Process |   Time    |
+ * +======+=========+===========+
+ * | 0x03 | VarUInt | TimeStamp |
+ * +------+---------+-----------+
  *
  * Beginning of including a makefile:
- * +------+-------------------+---------+----------+
- * | Type | Process |  Time   | LineNo  | FilePath |
- * +======+=========+=========+=========+==========+
- * | 0x04 | VarUInt | VarUInt | VarUInt | StringID |
- * +------+---------+---------+---------+----------+
+ * +------+---------------------+---------+----------+
+ * | Type | Process |   Time    | LineNo  | FilePath |
+ * +======+=========+===========+=========+==========+
+ * | 0x04 | VarUInt | TimeStamp | VarUInt | StringID |
+ * +------+---------+-----------+---------+----------+
  * where LineNo is the line number of the current file that had the
  * .include directive. FilePath is the file it included.
  *
  * End of including a makefile:
- * +------+---------+---------+
- * | Type | Process |  Time   |
- * +======+=========+=========+
- * | 0x05 | VarUInt | VarUInt |
- * +------+---------+---------+
+ * +------+---------+-----------+
+ * | Type | Process |   Time    |
+ * +======+=========+===========+
+ * | 0x05 | VarUInt | TimeStamp |
+ * +------+---------+-----------+
  *
  * Variable assignment:
- * +------+---------+---------+---------+----------+----------+
- * | Type | Process |  Time   | LineNo  | VarName  | Duration |
- * +======+=========+=========+=========+==========+==========+
- * | 0x06 | VarUInt | VarUInt | VarUInt | StringID | VarUInt  |
- * +------+---------+---------+---------+----------+----------+
- * where Duration is the time taken for the assignment in microseconds.
+ * +------+---------+-----------+---------+----------+----------+
+ * | Type | Process |   Time    | LineNo  | VarName  | Duration |
+ * +======+=========+===========+=========+==========+==========+
+ * | 0x06 | VarUInt | TimeStamp | VarUInt | StringID | Duration |
+ * +------+---------+-----------+---------+----------+----------+
+ * where Duration is the time taken for the assignment.
  *
  * Variable expansion:
- * +------+---------+---------+----------+---------+----------+
- * | Type | Process |  Time   | FilePath | LineNo  | Duration |
- * +======+=========+=========+==========+=========+==========+
- * | 0x07 | VarUInt | VarUInt | StringID | VarUInt | VarUInt  |
- * +------+---------+---------+----------+---------+----------+
+ * +------+---------+-----------+----------+---------+----------+
+ * | Type | Process |   Time    | FilePath | LineNo  | Duration |
+ * +======+=========+===========+==========+=========+==========+
+ * | 0x07 | VarUInt | TimeStamp | StringID | VarUInt | Duration |
+ * +------+---------+-----------+----------+---------+----------+
  * where "FilePath" is empty when the expansion happened while parsing a
  * makefile, in which case the makefile should be derived from the context.
  *
  * Unused variable:
- * +------+---------+---------+----------+---------+----------+
- * | Type | Process |  Time   | FilePath | LineNo  | VarName  |
- * +======+=========+=========+==========+=========+==========+
- * | 0x08 | VarUInt | VarUInt | StringID | VarUInt | StringID |
- * +------+---------+---------+----------+---------+----------+
+ * +------+---------+-----------+----------+---------+----------+
+ * | Type | Process |   Time    | FilePath | LineNo  | VarName  |
+ * +======+=========+===========+==========+=========+==========+
+ * | 0x08 | VarUInt | TimeStamp | StringID | VarUInt | StringID |
+ * +------+---------+-----------+----------+---------+----------+
  */
 
 #include <errno.h>
@@ -148,7 +155,7 @@ typedef enum {
 
 typedef struct {
 	RecordType type;
-	uint_fast64_t time;
+	struct timespec time;
 	union {
 		struct {
 			char *fName;
@@ -160,12 +167,12 @@ typedef struct {
 		struct {
 			size_t lineNo;
 			char *varName;
-			uint_fast64_t duration;
+			struct timespec duration;
 		} varAssignment;
 		struct {
 			char *fName;
 			size_t lineNo;
-			uint_fast64_t duration;
+			struct timespec duration;
 		} varExpansion;
 		struct {
 			char *fName;
@@ -177,7 +184,7 @@ typedef struct {
 
 static FILE *profOut = NULL;
 static uint_fast64_t process;
-static uint_fast64_t epoch;
+static struct timespec epoch;
 static pthread_t recorderThr;
 
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -194,32 +201,39 @@ static void Record_WriteAndDestroy(FILE *, HashTable *, Record *);
 static void Record_WriteCommonHeader(Buffer *, Record *);
 static void Record_WriteString(Buffer *, const char *);
 static void Record_WriteStringID(FILE *, Buffer *, HashTable *, const char *);
+static void Record_WriteTimespec(Buffer *, struct timespec);
 static void Record_WriteVarUInt(Buffer *, uintmax_t);
+
+static struct timespec
+diff_timespec(struct timespec t0, struct timespec t1)
+{
+	struct timespec d;
+	d.tv_sec = t1.tv_sec - t0.tv_sec;
+	d.tv_nsec = t1.tv_nsec - t0.tv_nsec;
+	if (d.tv_nsec < 0) {
+		d.tv_sec--;
+		d.tv_nsec += (long)1000 * 1000 * 1000;
+	}
+	return d;
+}
 
 static void
 Record_Init(Record *r, RecordType type)
 {
-	struct timespec ts;
-
 	r->type = type;
 
-	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+	if (clock_gettime(CLOCK_MONOTONIC, &r->time) != 0)
 		Punt("Can't get CLOCK_MONOTONIC: %s", strerror(errno));
-	r->time = (uint_fast64_t)ts.tv_sec * 1000 * 1000 +
-	    (uint_fast64_t)ts.tv_nsec / 1000;
 }
 
-static uint_fast64_t
+static struct timespec
 Record_MeasureDuration(const Record *r)
 {
-	struct timespec ts;
-	uint_fast64_t time;
+	struct timespec t1;
 
-	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+	if (clock_gettime(CLOCK_MONOTONIC, &t1) != 0)
 		Punt("Can't get CLOCK_MONOTONIC: %s", strerror(errno));
-	time = (uint_fast64_t)ts.tv_sec * 1000 * 1000 +
-	    (uint_fast64_t)ts.tv_nsec / 1000;
-	return time - r->time;
+	return diff_timespec(r->time, t1);
 }
 
 void
@@ -288,13 +302,8 @@ Profile_Init(void)
 	 * now. This greatly reduces the number of octets required to
 	 * represent them.
 	 */
-	{
-		struct timespec ts;
-		if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
-			Punt("Can't get CLOCK_MONOTONIC: %s", strerror(errno));
-		epoch = (uint_fast64_t)ts.tv_sec * 1000 * 1000 +
-		    (uint_fast64_t)ts.tv_nsec / 1000;
-	}
+	if (clock_gettime(CLOCK_MONOTONIC, &epoch) != 0)
+		Punt("Can't get CLOCK_MONOTONIC: %s", strerror(errno));
 	shouldStop = false;
 	Deque_Init(&writeQ, sizeof(Record));
 	lastAssignment.data.varAssignment.lineNo = 0;
@@ -593,7 +602,7 @@ Record_WriteAndDestroy(FILE *out, HashTable *strings, Record *rec)
 		Record_WriteVarUInt(&buf, rec->data.varAssignment.lineNo);
 		Record_WriteStringID(out, &buf, strings, rec->data.varAssignment.varName);
 		free(rec->data.varAssignment.varName);
-		Record_WriteVarUInt(&buf, rec->data.varAssignment.duration);
+		Record_WriteTimespec(&buf, rec->data.varAssignment.duration);
 		break;
 
 	case RT_VAR_EXPANSION:
@@ -605,7 +614,7 @@ Record_WriteAndDestroy(FILE *out, HashTable *strings, Record *rec)
 			Record_WriteStringID(out, &buf, strings, "");
 		}
 		Record_WriteVarUInt(&buf, rec->data.varExpansion.lineNo);
-		Record_WriteVarUInt(&buf, rec->data.varExpansion.duration);
+		Record_WriteTimespec(&buf, rec->data.varExpansion.duration);
 		break;
 
 	case RT_UNUSED_VARIABLE:
@@ -642,7 +651,7 @@ Record_WriteCommonHeader(Buffer *buf, Record *rec)
 {
 	Buf_AddByte(buf, (char)rec->type);
 	Record_WriteVarUInt(buf, process);
-	Record_WriteVarUInt(buf, rec->time - epoch);
+	Record_WriteTimespec(buf, diff_timespec(epoch, rec->time));
 }
 
 static void
@@ -676,6 +685,13 @@ Record_WriteStringID(FILE *out, Buffer *buf, HashTable *strings, const char *str
 
 		Record_WriteVarUInt(buf, (uintptr_t)id);
 	}
+}
+
+static void
+Record_WriteTimespec(Buffer *buf, struct timespec ts)
+{
+	Record_WriteVarUInt(buf, (uintmax_t)ts.tv_sec);
+	Record_WriteVarUInt(buf, (uintmax_t)ts.tv_nsec);
 }
 
 static void

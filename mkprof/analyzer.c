@@ -45,10 +45,18 @@
 #include "panic.h"
 #include "vector.h"
 
+__attribute__((__const__))
 static pid_t
 pid_of(uint_fast64_t process)
 {
 	return (pid_t)(process >> 32);
+}
+
+__attribute__((__const__))
+static double
+timespec_to_double(struct timespec t)
+{
+	return (double)t.tv_sec + (double)t.tv_nsec / 1000.0 / 1000.0 / 1000.0;
 }
 
 HASHMAP_DEFINE(
@@ -63,9 +71,9 @@ static const char *string_table__get(
 /* We maintain a stack of makefile inclusion for each process. */
 typedef struct makefile_frame {
 	const char *path; /* path to makefile */
-	uint_fast64_t began_at;
-	uint_fast64_t resumed_at;
-	uint_fast64_t suspended_at;
+	double began_at;
+	double resumed_at;
+	double suspended_at;
 } makefile_frame;
 static void makefile_frame__init(
 	makefile_frame *frame, const HASHMAP_OF(strings) *strings, const record *r);
@@ -74,7 +82,7 @@ VECTOR_DEFINE(frames, makefile_frame, NULL);
 /* Per-process context */
 typedef struct proc_ctx {
 	uint_fast64_t process;
-	uint_fast64_t total_spent;
+	double total_spent;
 	HASHMAP_OF(strings) *strings;
 	VECTOR_OF(frames) *stack;
 } proc_ctx;
@@ -90,8 +98,8 @@ HASHMAP_DEFINE(
 
 typedef struct makefile_stats {
 	size_t num_loaded;
-	uint_fast64_t incl_load_time;
-	uint_fast64_t excl_load_time;
+	double incl_load_time;
+	double excl_load_time;
 	/*
 	 * RT_BEGIN_FILE: foo.mk
 	 * |                            <- a
@@ -249,7 +257,7 @@ analyzer__report(const analyzer *ar)
 			errx(1, "Unpaired RT_BEGIN_FILE for pid %"PRIdMAX": possibly a truncated file",
 			    (intmax_t)pid_of(process));
 		}
-		report__add_process(ar->rep, (double)ctx->total_spent / 1000 / 1000);
+		report__add_process(ar->rep, ctx->total_spent);
 	}
 
 	for (HASHMAP_CONST_ITERATOR_OF(mstats) it = hashmap__const_iterator(mstats)(ar->mstats);
@@ -261,8 +269,8 @@ analyzer__report(const analyzer *ar)
 			ar->rep,
 			path,
 			mstats->num_loaded,
-			(double)mstats->incl_load_time / 1000 / 1000,
-			(double)mstats->excl_load_time / 1000 / 1000);
+			mstats->incl_load_time,
+			mstats->excl_load_time);
 	}
 
 	for (HASHMAP_CONST_ITERATOR_OF(assigns) it = hashmap__const_iterator(assigns)(ar->assigns);
@@ -322,8 +330,8 @@ static void makefile_frame__init(
 		/* Should not reach here. */
 		passert("Unexpected record type" == NULL);
 	}
-	frame->began_at = r->time;
-	frame->resumed_at = r->time;
+	frame->began_at = timespec_to_double(r->time);
+	frame->resumed_at = timespec_to_double(r->time);
 	frame->suspended_at = 0;
 }
 
@@ -466,10 +474,10 @@ analyzer__got_end_file(analyzer *ar, const record *r)
 		    (intmax_t)pid_of(r->process));
 
 	/* Update the per-process context. */
-	if (frame->began_at > r->time)
+	if (frame->began_at > timespec_to_double(r->time))
 		errx(1, "Event order inverted for pid %"PRIdMAX": the profiling output is corrupted",
 		    (intmax_t)pid_of(r->process));
-	ctx->total_spent += r->time - frame->began_at;
+	ctx->total_spent += timespec_to_double(r->time) - frame->began_at;
 
 	/* Update a makefile_stats for this makefile. It must always
 	 * exist.
@@ -479,16 +487,16 @@ analyzer__got_end_file(analyzer *ar, const record *r)
 	mst->num_loaded++;
 
 	/* Update its inclusive loading time. */
-	if (frame->resumed_at > r->time)
+	if (frame->resumed_at > timespec_to_double(r->time))
 		errx(1, "Event order inverted for pid %"PRIdMAX": the profiling output is corrupted",
 		    (intmax_t)pid_of(r->process));
-	mst->incl_load_time += r->time - frame->began_at;
+	mst->incl_load_time += timespec_to_double(r->time) - frame->began_at;
 
 	/* And the exclusive one. */
-	if (frame->resumed_at > r->time)
+	if (frame->resumed_at > timespec_to_double(r->time))
 		errx(1, "Event order inverted for pid %"PRIdMAX": the profiling output is corrupted",
 		    (intmax_t)pid_of(r->process));
-	mst->excl_load_time += r->time - frame->resumed_at;
+	mst->excl_load_time += timespec_to_double(r->time) - frame->resumed_at;
 
 	/* Pop the from the stack. The stack becomes empty here. */
 	vector__pop_back(frames)(ctx->stack);
@@ -514,15 +522,15 @@ static void analyzer__got_begin_include(analyzer *ar, const record *r)
 		    (intmax_t)pid_of(r->process));
 
 	/* The current one suspends here. */
-	cur_fr->suspended_at = r->time;
+	cur_fr->suspended_at = timespec_to_double(r->time);
 
 	/* And update its exclusive loading time. */
 	makefile_stats *cur_st = hashmap__get(mstats)(ar->mstats, &cur_fr->path);
 	assert(cur_st != NULL);
-	if (cur_fr->resumed_at > r->time)
+	if (cur_fr->resumed_at > timespec_to_double(r->time))
 		errx(1, "Event order inverted for pid %"PRIdMAX": the profiling output is corrupted",
 		    (intmax_t)pid_of(r->process));
-	cur_st->excl_load_time += r->time - cur_fr->resumed_at;
+	cur_st->excl_load_time += timespec_to_double(r->time) - cur_fr->resumed_at;
 
 	/* Push a new frame on the stack. */
 	makefile_frame next_fr;
@@ -566,16 +574,16 @@ static void analyzer__got_end_include(analyzer *ar, const record *r)
 	cur_st->num_loaded++;
 
 	/* And its inclusive loading time. */
-	if (cur_fr->began_at > r->time)
+	if (cur_fr->began_at > timespec_to_double(r->time))
 		errx(1, "Event order inverted for pid %"PRIdMAX": the profiling output is corrupted",
 		    (intmax_t)pid_of(r->process));
-	cur_st->incl_load_time += r->time - cur_fr->began_at;
+	cur_st->incl_load_time += timespec_to_double(r->time) - cur_fr->began_at;
 
 	/* And the exclusive one. */
-	if (cur_fr->resumed_at > r->time)
+	if (cur_fr->resumed_at > timespec_to_double(r->time))
 		errx(1, "Event order inverted for pid %"PRIdMAX": the profiling output is corrupted",
 		    (intmax_t)pid_of(r->process));
-	cur_st->excl_load_time += r->time - cur_fr->resumed_at;
+	cur_st->excl_load_time += timespec_to_double(r->time) - cur_fr->resumed_at;
 
 	/* Now the top-most frame can go. */
 	vector__pop_back(frames)(ctx->stack);
@@ -584,7 +592,7 @@ static void analyzer__got_end_include(analyzer *ar, const record *r)
 	makefile_frame *prev_fr = vector__back(frames)(ctx->stack);
 
 	/* The parent resumes here. */
-	prev_fr->resumed_at = r->time;
+	prev_fr->resumed_at = timespec_to_double(r->time);
 }
 
 static void
@@ -628,7 +636,7 @@ analyzer__got_var_assignment(analyzer *ar, const record *r)
 
 	/* Now we can update the stats. */
 	ast->num_assigned++;
-	ast->time_spent += (double)r->data.var_assignment.duration / 1000 / 1000;
+	ast->time_spent += timespec_to_double(r->data.var_assignment.duration);
 }
 
 static void
@@ -677,7 +685,7 @@ analyzer__got_var_expansion(analyzer *ar, const record *r)
 
 	/* Now we can update the stats. */
 	est->num_expanded++;
-	est->time_spent += (double)r->data.var_expansion.duration / 1000 / 1000;
+	est->time_spent += timespec_to_double(r->data.var_expansion.duration);
 }
 
 static void

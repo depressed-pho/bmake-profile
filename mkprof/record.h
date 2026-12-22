@@ -30,6 +30,7 @@
 
 #include <stdio.h>
 #include <stdint.h>
+#include <time.h>
 
 typedef enum record_type {
 	RT_DEFINE_STRING = 0x01,
@@ -45,7 +46,7 @@ typedef enum record_type {
 typedef struct record {
 	record_type type;
 	uint_fast64_t process;
-	uint_fast64_t time;
+	struct timespec time;
 	union {
 		struct {
 			uint_fast64_t id;
@@ -61,12 +62,12 @@ typedef struct record {
 		struct {
 			size_t line_no;
 			uint_fast64_t var_name;
-			uint_fast64_t duration;
+			struct timespec duration;
 		} var_assignment;
 		struct {
 			uint_fast64_t path;
 			size_t line_no;
-			uint_fast64_t duration;
+			struct timespec duration;
 		} var_expansion;
 		struct {
 			uint_fast64_t path;
